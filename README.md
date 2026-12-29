@@ -1,7 +1,9 @@
 # Doc Translator for Word & WPS（Word / WPS 文档双语翻译插件）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-0f766e.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Host-Microsoft%20Word%20%7C%20WPS%20Office-0f766e.svg)](#安装与使用--quick-install)
+[![CI](https://github.com/borisxxz/word-wps-doc-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/borisxxz/word-wps-doc-translator/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/borisxxz/word-wps-doc-translator?color=0f766e)](https://github.com/borisxxz/word-wps-doc-translator/releases/latest)
+[![Platform](https://img.shields.io/badge/Host-Word%20%7C%20WPS%20(x64%20%2B%20x86)-0f766e.svg)](#安装与使用--quick-install)
 [![Core](https://img.shields.io/badge/Core-Rust%20%2B%20WinForms%20(Zero%20Browser)-orange.svg)](#技术架构--architecture)
 
 一款免费开源、免登录、**零浏览器内核（无 WebView2 / Electron）** 的 **Microsoft Word & WPS 文字** 内部逐段双语翻译插件。默认内置 **微软翻译免 Key 开箱即用**，同时彻底开放接入 **13 种主流机器翻译与大模型 API**，支持自由保存任意多个自定义命名引擎。
@@ -10,10 +12,22 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ---
 
+## 界面预览 / Screenshots
+
+| 文档翻译主面板（免 Key 微软翻译 + 视图切换） | 我的引擎配置（自由命名 + 13 种机翻/大模型） |
+| :---: | :---: |
+| ![文档翻译主面板](docs/screenshots/01-translate-home.png) | ![引擎配置面板](docs/screenshots/02-engines-custom.png) |
+
+| 自定义系统提示词 & 全引擎专业术语表 | 正规 Windows GUI 安装向导（x64 + x86 通用） |
+| :---: | :---: |
+| ![术语表与提示词](docs/screenshots/03-glossary-prompt.png) | ![Windows GUI 安装向导](docs/screenshots/04-setup-wizard.png) |
+
+---
+
 ## 安装与使用 / Quick Install
 
-### Windows（Word + WPS 通用，推荐下载 GUI 安装包）
-1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)）下载最新版 **`WordDocTranslator-Setup-v1.1.0.exe`**（仅约 0.7 MB）。
+### Windows（Word + WPS 64/32 位通用，推荐下载 GUI 安装包）
+1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)）下载最新版 **`WordDocTranslator-Setup-v1.2.0.exe`**（内置 **x64 + x86** 双架构 Rust 原生核心，自动适配 64 位与 32 位 Word / WPS）。
 2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
 3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「文档翻译 / Doc Translator」** 选项卡。
 4. 默认已内置 **微软翻译（免费免 Key）**，打开文档即可直接点击翻译；如需切换其他机翻或大模型，前往 **「引擎配置」** 填写密钥并保存。
@@ -71,25 +85,28 @@ node dist/wps-js/DocTranslator_1.0.0/proxy.mjs
 ## 从源码构建与测试 / Build from Source
 
 ### 前置依赖（Windows）
-- Rust 工具链（`stable-x86_64-pc-windows-gnu` 或 MSVC）
+- Rust 工具链（`x86_64-pc-windows-msvc` + `i686-pc-windows-msvc`，或 GNU 工具链；构建时自动探测并编译 32/64 位双架构核心）
 - Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
 - Node.js 18+（可选，用于运行 JS 核心与代理测试）
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
-# 1. 编译 Rust 核心 + C# COM 插件 + WPS JSAPI 产物
+# 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 打包单文件图形化安装包（输出到 dist\WordDocTranslator-Setup-v1.1.0.exe）
+# 2. 验证 64 位与 32 位原生 FFI 加载
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
+
+# 3. 打包单文件图形化安装包（输出到 dist\WordDocTranslator-Setup-v1.2.0.exe）
 powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
 ```
 
 ### 静默安装 / 卸载参数（适合批量部署）
 ```powershell
-WordDocTranslator-Setup-v1.1.0.exe --silent
-WordDocTranslator-Setup-v1.1.0.exe --silent --dir="D:\Tools\WordDocTranslator"
-WordDocTranslator-Setup-v1.1.0.exe --uninstall --silent
-WordDocTranslator-Setup-v1.1.0.exe --uninstall --silent --purge
+WordDocTranslator-Setup-v1.2.0.exe --silent
+WordDocTranslator-Setup-v1.2.0.exe --silent --dir="D:\Tools\WordDocTranslator"
+WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent
+WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 ```
 
 ### 运行测试

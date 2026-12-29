@@ -7,7 +7,7 @@ namespace PluginSetup
     internal static class SetupConfig
     {
         public const string AppId = "WordDocTranslator";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string Publisher = "Word/WPS Open Plugins";
         public const string RepoUrl = "https://github.com/borisxxz/word-wps-doc-translator";
 
