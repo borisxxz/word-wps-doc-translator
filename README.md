@@ -120,6 +120,63 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 
 ---
 
+## 常见问题与引擎配置速查 / FAQ & Provider Recipes
+
+<details>
+<summary><b>1. 双击安装包时 Windows 弹出“Windows 已保护你的电脑（SmartScreen）”怎么办？</b></summary>
+
+本项目为个人免费开源软件，暂未购买商业代码签名证书，首次运行可能出现 SmartScreen 提示：
+1. 点击 **「更多信息」** → **「仍要运行」** 即可正常安装。
+2. 建议对照 Release 附带的 `SHA256SUMS.txt` 执行 `Get-FileHash .\WordDocTranslator-Setup-v1.2.0.exe -Algorithm SHA256` 校验完整性，或克隆源码自行本地编译。
+</details>
+
+<details>
+<summary><b>2. WPS 文字安装后顶部没有出现「文档翻译」选项卡？</b></summary>
+
+1. **彻底退出托盘再重启**：关闭文档后右键右下角托盘 WPS 图标退出后台进程，再重新启动 WPS。
+2. **信任中心开启 COM 插件**：进入 WPS「文件 → 选项 → 信任中心」，勾选 **“启用所有第三方 COM 加载项”** 并重启。
+3. **兼容 32/64 位宿主**：请使用 **`v1.2.0` 及以上版本**（内置 `x64 + x86` 双架构核心）。
+</details>
+
+<details>
+<summary><b>3. 常用翻译引擎怎么填？（开箱即用 / DeepSeek / 本地 Ollama / Azure）</b></summary>
+
+打开插件 **「引擎配置」** 标签页，可点击 **「+ 新建自定义」** 或 **「另存为新引擎」** 保存多套配置并自由起名（点下方厂商按钮会自动填入默认地址与模型，且保留你的自定义名称）：
+
+| 场景 | 推荐引擎类型 | 关键填写项 | 说明 |
+|---|---|---|---|
+| **零配置开箱即用** | `微软翻译 (免Key免费版)` | 无需任何 Key | 默认已启用，支持保留段内加粗/颜色与术语表 |
+| **高稳定官方机翻** | `Azure 翻译 (官方 API v3)` | 订阅 Key + Region（如 `eastasia`） | 与免 Key 版相互独立，微软官方每月含 200 万字符免费额度 |
+| **高性价比中文润色** | `OpenAI 兼容` → 点 **DeepSeek** 模板 | API Key，模型 `deepseek-chat` | 自动兼容推理模型并清理 `<think>` 思维链 |
+| **完全离线隐私翻译** | `OpenAI 兼容` → 点 **Ollama** 模板 | 地址 `http://127.0.0.1:11434/v1/chat/completions`，模型如 `qwen2.5:7b` | 无需联网、Key 留空即可本地运行 |
+| **学术/长文精翻** | `Anthropic Claude` / `Google Gemini` | 官方 API Key + 对应模型名 | 结合「术语提示」页自定义系统提示词与术语表效果最佳 |
+</details>
+
+<details>
+<summary><b>4. API 密钥和文档内容安全吗？会经过作者服务器吗？</b></summary>
+
+- **零中转服务器**：插件直接从你的电脑向你选择的翻译/大模型官方 API 发起 HTTPS 请求，不经过任何第三方中转或统计服务。
+- **本机 DPAPI 加密**：在 Windows 上，所有已保存的 API 密钥均使用当前 Windows 用户的 **DPAPI** 加密存储于 `%APPDATA%\WordDocTranslator`，即使文件被复制到其他电脑或其他账户下也无法解密。
+</details>
+
+<details>
+<summary><b>5. 翻译后不想保留双语、或想恢复原状怎么办？</b></summary>
+
+- **一键撤销**：整次全文/选区翻译包裹在单步 Undo 组内，按一次 **`Ctrl+Z`** 即可瞬间撤回。
+- **视图切换与导出净本**：在主面板随时切换 **「双语对照 / 仅看原文 / 仅看译文」**，点击 **「导出纯译文」** 会无闪烁生成一份不含原文的新文档，或点击 **「一键还原」** 彻底清除译文标记。
+</details>
+
+<details>
+<summary><b>6. 维护者说明：如何开启 GitHub 打标签后自动镜像发版到 CNB？</b></summary>
+
+仓库 `.github/workflows/release.yml` 已内置 `mirror-to-cnb` 作业：
+1. 在 CNB「个人设置 → 访问令牌」创建一个**最小权限令牌**（建议仅授权本仓库，勾选 `repo-code:rw` 与 `repo-release:rw`）。
+2. 在 GitHub 本仓库「Settings → Secrets and variables → Actions → Repository secrets」中新增名为 **`CNB_TOKEN`** 的密钥。
+3. 此后只需推送 `v*` 标签（如 `git tag -a v1.3.0 -m "v1.3.0" && git push origin v1.3.0`），GitHub Actions 会自动编译 `x64 + x86` 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release（未配置 `CNB_TOKEN` 时自动跳过，不影响 GitHub 发版）。
+</details>
+
+---
+
 ## 开源协议 / License
 
 本项目采用 [MIT License](LICENSE) 开源。
