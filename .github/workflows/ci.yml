@@ -27,9 +27,7 @@ jobs:
         working-directory: rust-core
         run: cargo test --locked
       - name: Run JS core & local proxy tests
-        run: |
-          node --test tests/translator-engine.test.js
-          node --test tests/proxy.test.mjs
+        run: node --test tests/translator-engine.test.js tests/proxy.test.mjs
 
   windows-universal-build:
     name: Windows Universal Build (x64 + x86) & Installer Smoke

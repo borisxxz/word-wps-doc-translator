@@ -111,9 +111,8 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 运行测试
 ```powershell
-cd rust-core; cargo test
-node --test tests/translator-engine.test.js
-node --test tests/proxy.test.mjs
+cargo test --locked --manifest-path rust-core/Cargo.toml
+node --test tests/translator-engine.test.js tests/proxy.test.mjs
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 ```
