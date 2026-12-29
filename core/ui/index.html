@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>文档翻译 / Doc Translator</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span data-i18n="appTitle">文档翻译</span>
+        <span class="badge" id="hostBadge">WPS</span>
+      </div>
+      <button class="lang-btn" id="btnLangToggle" title="Switch Language">EN</button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" role="tab" data-tab="translate" data-i18n="tabTranslate">文档翻译</button>
+      <button class="tab-btn" role="tab" data-tab="helper" data-i18n="tabHelper">划词助手</button>
+      <button class="tab-btn" role="tab" data-tab="engines" data-i18n="tabEngines">引擎配置</button>
+      <button class="tab-btn" role="tab" data-tab="glossary" data-i18n="tabGlossary">术语提示</button>
+    </nav>
+
+    <main class="panel-scroll">
+      <!-- TAB 1: DOCUMENT TRANSLATE (Golden Above-the-Fold Layout) -->
+      <section class="tab-pane active" id="pane-translate">
+        <!-- Card 1: Engine, Language, Primary CTAs, Live Progress -->
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" data-i18n="engineLangTitle">翻译引擎与语言</span>
+            <div class="row" style="gap:5px;">
+              <span class="engine-badge" id="engineBadge">免Key免费机翻</span>
+              <button class="btn-link" id="btnGoConfig" data-i18n="btnGoConfig">配置 ▸</button>
+            </div>
+          </div>
+
+          <select id="selActiveProfile" aria-label="Active Engine"></select>
+          <div class="warn-banner" id="keyWarnBox" style="display:none;"></div>
+
+          <div class="lang-row">
+            <select id="selSrcLang" aria-label="Source Language"></select>
+            <button class="btn btn-sm" id="btnSwapLang" title="互换源语言与目标语言">⇄</button>
+            <select id="selTgtLang" aria-label="Target Language"></select>
+          </div>
+
+          <div class="grid-2">
+            <button class="btn btn-primary btn-cta" id="btnTranslateAll" data-i18n="btnTranslateAll">开始全文翻译</button>
+            <button class="btn btn-accent btn-cta" id="btnTranslateSel" data-i18n="btnTranslateSel">翻译选中区域</button>
+          </div>
+
+          <div class="progress-wrap" id="progressWrap" style="display:none;">
+            <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+            <div class="progress-meta">
+              <span id="progressPct">0%</span>
+              <span id="progressStats">0 / 0</span>
+            </div>
+            <div class="grid-2" id="runControlsRow" style="display:none;">
+              <button class="btn btn-danger btn-sm" id="btnAbort" data-i18n="btnAbort">中止 (Esc)</button>
+              <button class="btn btn-sm" id="btnRetryFailed" style="display:none;" data-i18n="btnRetryFailed">重试失败段</button>
+            </div>
+            <div class="fail-list" id="failedLogBox" style="display:none;"></div>
+          </div>
+        </div>
+
+        <!-- Card 2 (IMMEDIATELY ABOVE THE FOLD!): View Switch · Export · Restore -->
+        <div class="card">
+          <div class="card-title" data-i18n="viewTitle">视图切换 · 导出 · 一键还原</div>
+          <div class="grid-3">
+            <button class="btn btn-sm btn-active" id="btnViewBilingual" data-i18n="btnViewBilingual">双语对照</button>
+            <button class="btn btn-sm" id="btnViewSource" data-i18n="btnViewSource">仅看原文</button>
+            <button class="btn btn-sm" id="btnViewTarget" data-i18n="btnViewTarget">仅看译文</button>
+            <button class="btn btn-sm" id="btnExportTarget" data-i18n="btnExportTarget">导出纯译文</button>
+            <button class="btn btn-sm" id="btnExportBilingual" data-i18n="btnExportBilingual">导出双语</button>
+            <button class="btn btn-danger btn-sm" id="btnRestore" data-i18n="btnRestore">一键还原</button>
+          </div>
+        </div>
+
+        <!-- Card 3 (COLLAPSIBLE DRAWER WITH 1-LINE LIVE SUMMARY): Layout & Scope -->
+        <details class="card fold-card" id="foldAdvanced">
+          <summary>
+            <span class="card-title" data-i18n="advDrawerTitle">排版 · 范围 · 高级设置</span>
+            <span class="chev">▾</span>
+          </summary>
+          <div class="adv-summary-line" id="advSummaryLine"></div>
+          <div class="adv-body">
+            <div class="grid-2">
+              <div class="field">
+                <label data-i18n="placement">插入位置</label>
+                <select id="selPlacement">
+                  <option value="below">原段正下方（双语）</option>
+                  <option value="above">原段上方</option>
+                  <option value="replace">直接替换原文</option>
+                </select>
+              </div>
+              <div class="field">
+                <label data-i18n="visualStyle">译文视觉区分</label>
+                <select id="selVisualStyle">
+                  <option value="inherit">完全沿用原格式</option>
+                  <option value="color">沿用格式 + 换色</option>
+                  <option value="highlight">沿用格式 + 高亮</option>
+                </select>
+              </div>
+            </div>
+            <div class="row" id="rowVisualSub" style="display:none;">
+              <input type="color" id="inpTransColor" value="#1D4ED8" style="width:44px;height:30px;padding:1px;display:none;" />
+              <select id="selHlColor" style="display:none;">
+                <option value="yellow">浅黄高亮 (Yellow)</option>
+                <option value="green">浅绿高亮 (Green)</option>
+                <option value="turquoise">青色高亮 (Turquoise)</option>
+                <option value="gray">浅灰高亮 (Gray)</option>
+              </select>
+            </div>
+
+            <label class="chk"><input type="checkbox" id="chkStripNumbering" checked /> <span data-i18n="optStripNumbering">自动去除译文编号与标题大纲层级</span></label>
+            <label class="chk"><input type="checkbox" id="chkPreserveInline" checked /> <span data-i18n="optPreserveInline">保留段内加粗 / 斜体 / 颜色 / 高亮</span></label>
+            <label class="chk"><input type="checkbox" id="chkSmartSkip" checked /> <span data-i18n="optSmartSkip">智能跳过空段 / 纯数字 / 已是目标语</span></label>
+            <label class="chk"><input type="checkbox" id="chkResume" checked /> <span data-i18n="optResume">断点续翻（跳过已翻译段落）</span></label>
+
+            <div class="grid-2">
+              <div class="field">
+                <label data-i18n="concurrency">并发数</label>
+                <input type="number" id="inpConcurrency" min="1" max="8" value="3" />
+              </div>
+              <div class="field">
+                <label id="lblContextWin" data-i18n="contextWin">上文滑窗</label>
+                <input type="number" id="inpContextWin" min="0" max="3" value="1" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label data-i18n="scopeTitle">文档扫描范围</label>
+              <div class="grid-3">
+                <label class="chk"><input type="checkbox" id="scopeBody" checked /> <span data-i18n="scopeBody">正文</span></label>
+                <label class="chk"><input type="checkbox" id="scopeTables" checked /> <span data-i18n="scopeTables">表格</span></label>
+                <label class="chk"><input type="checkbox" id="scopeTextBoxes" checked /> <span data-i18n="scopeTextBoxes">文本框</span></label>
+                <label class="chk"><input type="checkbox" id="scopeHeaders" /> <span data-i18n="scopeHeaders">页眉</span></label>
+                <label class="chk"><input type="checkbox" id="scopeFooters" /> <span data-i18n="scopeFooters">页脚</span></label>
+                <label class="chk"><input type="checkbox" id="scopeFootnotes" /> <span data-i18n="scopeFootnotes">脚注/尾注</span></label>
+              </div>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- TAB 2: QUICK SELECTION HELPER -->
+      <section class="tab-pane" id="pane-helper">
+        <div class="card">
+          <div class="helper-strip" id="helperStrip"></div>
+          <div class="row">
+            <button class="btn btn-sm" style="flex:1.1;" id="btnGrabSelection" data-i18n="btnGrabSelection">读取选中文本</button>
+            <button class="btn btn-primary btn-sm" style="flex:1.1;" id="btnQuickTranslate" data-i18n="btnQuickTranslate">立即翻译</button>
+            <button class="btn btn-sm" id="btnHelperClear" data-i18n="btnClear">清空</button>
+          </div>
+          <div class="card-hdr">
+            <span class="mini-label" data-i18n="helperSrcLabel">原文内容（Ctrl+Enter 翻译）</span>
+            <span class="mini-label" id="helperCharCount">0 字</span>
+          </div>
+          <textarea id="txtHelperSrc" rows="6" placeholder="原文 / Source text..."></textarea>
+          <span class="mini-label" data-i18n="helperDstLabel">翻译结果</span>
+          <textarea id="txtHelperDst" rows="7" placeholder="译文 / Translation..." readonly></textarea>
+          <div class="grid-2">
+            <label class="chk"><input type="checkbox" id="chkGrabAutoTr" /> <span data-i18n="optGrabAutoTr">抓取后自动翻译</span></label>
+            <label class="chk"><input type="checkbox" id="chkAutoCopy" /> <span data-i18n="optAutoCopy">译完自动复制</span></label>
+          </div>
+          <div class="grid-3">
+            <button class="btn btn-sm" id="btnCopyResult" data-i18n="btnCopyResult">复制译文</button>
+            <button class="btn btn-accent btn-sm" id="btnInsertCursor" data-i18n="btnInsertCursor">插入光标处</button>
+            <button class="btn btn-primary btn-sm" id="btnReplaceSelection" data-i18n="btnReplaceSelection">替换选中</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: ENGINES CONFIG (My Custom Engines ABOVE THE FOLD + Vendor Templates below) -->
+      <section class="tab-pane" id="pane-engines">
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" data-i18n="engineTitle">我的引擎配置（支持多个自定义命名）</span>
+            <span class="engine-badge" id="engineCountBadge">11</span>
+          </div>
+          <select id="selEditProfile" aria-label="Saved Engine Profiles"></select>
+          <div class="grid-3">
+            <button class="btn btn-sm" id="btnNewProfile" data-i18n="btnNewProfile">+ 新建自定义</button>
+            <button class="btn btn-sm" id="btnSaveAsProfile" data-i18n="btnSaveAsProfile">另存为新引擎</button>
+            <button class="btn btn-danger btn-sm" id="btnDelProfile" data-i18n="btnDelProfile">删除</button>
+          </div>
+
+          <div class="provider-hint" id="providerHintBox"></div>
+
+          <div class="field">
+            <label data-i18n="profileName">引擎名称（支持自由起名）</label>
+            <input type="text" id="cfgName" placeholder="如：公司内网大模型 / 论文专用 Claude / 备用 DeepSeek" />
+          </div>
+
+          <div class="field">
+            <label data-i18n="providerType">接口协议类型</label>
+            <select id="cfgType"></select>
+          </div>
+
+          <div class="field" id="rowDeeplTier" style="display:none;">
+            <label data-i18n="deeplTier">DeepL 套餐类型</label>
+            <select id="cfgDeeplTier">
+              <option value="free">DeepL API Free (免费版 :fx)</option>
+              <option value="pro">DeepL API Pro (付费版)</option>
+            </select>
+          </div>
+
+          <div class="field" id="rowAppId">
+            <label id="lblCfgAppId" data-i18n="appId">AppId / SecretId / AppKey</label>
+            <input type="text" id="cfgAppId" class="mono" />
+          </div>
+
+          <div class="field" id="rowApiKey">
+            <label id="lblCfgApiKey" data-i18n="apiKey">API Key / SecretKey</label>
+            <div class="row">
+              <input type="password" id="cfgApiKey" class="mono" style="flex:1;" />
+              <button class="btn btn-sm" id="btnToggleKeyVis" type="button">显示</button>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="field" id="rowModel">
+              <label id="lblCfgModel" data-i18n="modelName">模型名称</label>
+              <input type="text" id="cfgModel" class="mono" />
+            </div>
+            <div class="field" id="rowRegion">
+              <label id="lblCfgRegion" data-i18n="region">区域 / 版本</label>
+              <input type="text" id="cfgRegion" class="mono" placeholder="eastasia / ap-beijing" />
+            </div>
+          </div>
+
+          <details class="fold-inner" id="foldEndpointAdv">
+            <summary id="sumEndpointAdv" data-i18n="sumEndpointAdv">高级接口地址 / 请求头 / 本地代理</summary>
+            <div class="adv-inner-body">
+              <div class="field">
+                <label id="lblCfgBaseUrl" data-i18n="baseUrl">接口地址 (Base URL)</label>
+                <input type="text" id="cfgBaseUrl" class="mono" />
+              </div>
+
+              <div class="field" id="rowCustomHttp" style="display:none;">
+                <label data-i18n="customBody">请求体模板 ({{text}} {{source}} {{target}})</label>
+                <textarea id="cfgBodyTpl" class="mono" rows="3">{"text":"{{text}}","source":"{{source}}","target":"{{target}}"}</textarea>
+                <label data-i18n="customRespPath">响应译文 JSON 路径</label>
+                <input type="text" id="cfgRespPath" class="mono" placeholder="data.translations[0].text" />
+              </div>
+
+              <div class="field">
+                <label data-i18n="extraHeaders">附加请求头 (JSON，可选)</label>
+                <input type="text" id="cfgExtraHeaders" class="mono" placeholder='{"X-Custom":"value"}' />
+              </div>
+
+              <div class="field" id="rowCorsProxy">
+                <label data-i18n="corsProxy">本地代理地址（仅 WPS JSAPI 跨域时选填）</label>
+                <input type="text" id="cfgCorsProxy" class="mono" placeholder="http://127.0.0.1:18923/proxy" />
+                <label data-i18n="proxyToken">本地代理令牌 X-Proxy-Token（可选）</label>
+                <input type="password" id="cfgProxyToken" class="mono" placeholder="DT_PROXY_TOKEN" />
+              </div>
+            </div>
+          </details>
+
+          <div class="grid-2">
+            <button class="btn btn-sm" id="btnTestApi" data-i18n="btnTestApi">测试连接</button>
+            <button class="btn btn-primary btn-sm" id="btnSaveConfig" data-i18n="btnSaveConfig">保存并设为当前引擎</button>
+          </div>
+          <div id="testResultBox" class="test-res"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title" data-i18n="presetTitle">快速选择引擎（机翻 / 大模型全支持）</div>
+          <div class="mini-label" data-i18n="presetNote">编辑自定义引擎时，点下方模板可直接套用协议与地址（保留您的自定义名称）。</div>
+          <div class="preset-cat mt-cat" data-i18n="presetMtCat">普通机器翻译 API（速度快 · 免 Key / 官方免费额度）</div>
+          <div class="grid-3" id="mtPresetGrid"></div>
+          <div class="preset-cat llm-cat" data-i18n="presetLlmCat">大模型翻译 LLM（语境理解强 · 术语表与自定义风格）</div>
+          <div class="grid-3" id="llmPresetGrid"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: GLOSSARY & SYSTEM PROMPT -->
+      <section class="tab-pane" id="pane-glossary">
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" data-i18n="promptTitle">自定义系统提示词（仅大模型生效）</span>
+            <button class="btn-link" id="btnResetPrompt" data-i18n="btnReset">恢复默认</button>
+          </div>
+          <div class="mini-label" data-i18n="promptHint">留空则使用内置专业文档翻译提示词（自动保持语气、不输出多余解释）。</div>
+          <textarea id="cfgCustomPrompt" rows="5"></textarea>
+        </div>
+
+        <div class="card">
+          <div class="card-hdr">
+            <span class="card-title" data-i18n="glossaryTitle">专业术语表（机翻 + 大模型全引擎生效）</span>
+            <button class="btn btn-sm" id="btnImportGlossary" data-i18n="btnImportGlossary">导入 CSV</button>
+            <input type="file" id="fileGlossary" accept=".csv,.tsv,.txt" style="display:none;" />
+          </div>
+          <div class="mini-label" data-i18n="glossaryHint">每行一条「原文 => 译文」或 CSV 逗号分隔；自动词边界保护（AI 不会误改 said）。</div>
+          <textarea id="cfgGlossary" class="mono" rows="8" placeholder="Large Language Model => 大语言模型&#10;Force Majeure => 不可抗力"></textarea>
+          <button class="btn btn-primary btn-sm" id="btnSaveGlossary" data-i18n="btnSaveGlossary">保存提示词与术语表</button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="statusText" data-i18n="statusReadyBar">就绪 · 微软免Key开箱即用</span>
+      <span id="statusExtra">v1.1</span>
+    </footer>
+  </div>
+
+  <!-- Optional WPS JSAPI host adapter when running inside WPS JSAPI -->
+  <script src="../src/engine/crypto-sign.js"></script>
+  <script src="../src/engine/smart-skip.js"></script>
+  <script src="../src/engine/inline-tags.js"></script>
+  <script src="../src/engine/glossary.js"></script>
+  <script src="../src/engine/chunker.js"></script>
+  <script src="../src/providers/providers.js"></script>
+  <script src="../src/engine/translator-queue.js"></script>
+  <script src="../src/i18n/messages.js"></script>
+  <script src="../src/bridge/host-bridge.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

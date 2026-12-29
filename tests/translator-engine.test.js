@@ -1,0 +1,344 @@
+'use strict';
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const nodeCrypto = require('node:crypto');
+
+const Crypto = require('../core/src/engine/crypto-sign.js');
+const SmartSkip = require('../core/src/engine/smart-skip.js');
+const InlineTags = require('../core/src/engine/inline-tags.js');
+const Glossary = require('../core/src/engine/glossary.js');
+const Providers = require('../core/src/providers/providers.js');
+const Queue = require('../core/src/engine/translator-queue.js');
+
+describe('Plugin 2: Doc Translator Core Engine & Providers', () => {
+  it('computes exact MD5, SHA-256 and HMAC-SHA256 matching Node crypto', () => {
+    const sample = 'Hello 世界 2026!';
+    assert.equal(Crypto.md5Hex(sample), nodeCrypto.createHash('md5').update(sample, 'utf8').digest('hex'));
+    assert.equal(Crypto.sha256Hex(sample), nodeCrypto.createHash('sha256').update(sample, 'utf8').digest('hex'));
+    assert.equal(
+      Crypto.hmacSha256Hex('TC3secret-key', '2026-12-28'),
+      nodeCrypto.createHmac('sha256', 'TC3secret-key').update('2026-12-28', 'utf8').digest('hex')
+    );
+  });
+
+  it('smart-skips empty, numeric, URL, and already-target-language paragraphs', () => {
+    assert.equal(SmartSkip.shouldSkipParagraph('   ', { targetLang: 'zh-CN' }).skip, true);
+    assert.equal(SmartSkip.shouldSkipParagraph('123,456.78%', { targetLang: 'zh-CN' }).skip, true);
+    assert.equal(SmartSkip.shouldSkipParagraph('① ② Ⅲ', { targetLang: 'zh-CN' }).skip, true);
+    assert.equal(SmartSkip.shouldSkipParagraph('https://example.com/doc', { targetLang: 'zh-CN' }).skip, true);
+    assert.equal(SmartSkip.shouldSkipParagraph('这是一段纯简体中文测试段落。', { targetLang: 'zh-CN' }).skip, true);
+    assert.equal(SmartSkip.shouldSkipParagraph('这是一段纯简体中文测试段落。', { sourceLang: 'zh-CN', targetLang: 'zh-TW' }).skip, false);
+    assert.equal(SmartSkip.shouldSkipParagraph('Résumé über naïve café', { sourceLang: 'fr', targetLang: 'en' }).skip, false);
+    assert.equal(SmartSkip.shouldSkipParagraph('This paragraph should be translated.', { targetLang: 'zh-CN' }).skip, false);
+  });
+
+  it('encodes & decodes inline formatting tags with graceful recovery on malformed output', () => {
+    const text = 'See important notice here.';
+    const runs = [
+      { start: 0, end: 4, bold: false, italic: false, color: '#000000' },
+      { start: 4, end: 13, bold: true, italic: false, color: '#DC2626' },
+      { start: 13, end: 26, bold: false, italic: false, color: '#000000' }
+    ];
+    const enc = InlineTags.encodeInlineStyles(text, runs);
+    assert.equal(enc.hasInlineStyles, true);
+    assert.equal(enc.taggedText, 'See <s1>important</s1> notice here.');
+
+    const dec = InlineTags.decodeInlineStyles('请查看<s1>重要</s1>通知。', enc.styleMap);
+    assert.equal(dec.plainText, '请查看重要通知。');
+    assert.equal(dec.styledSpans.length, 1);
+    assert.equal(dec.plainText.slice(dec.styledSpans[0].start, dec.styledSpans[0].end), '重要');
+    assert.equal(dec.styledSpans[0].style.bold, true);
+    assert.equal(dec.styledSpans[0].style.color, '#DC2626');
+
+    // Graceful fallback on broken / unknown tags
+    const decBroken = InlineTags.decodeInlineStyles('请查看<s1>重要<s99>通知', enc.styleMap);
+    assert.equal(decBroken.plainText, '请查看重要通知');
+    assert.equal(decBroken.styledSpans.length, 1);
+  });
+
+  it('parses glossary and matches only pertinent terms', () => {
+    const list = Glossary.parseGlossaryText('# header\nParty A => 甲方\nQuantum Gate,量子门\nForce Majeure\t不可抗力');
+    assert.equal(list.length, 3);
+    const hits = Glossary.matchRelevantTerms('Party A shall deliver the Quantum Gate.', list);
+    assert.equal(hits.length, 2);
+  });
+
+  it('builds valid requests and parses responses for all 13 provider types (incl. Microsoft Free vs Azure)', () => {
+    const baseReq = { text: 'Hello world', sourceLang: 'en', targetLang: 'zh-CN', salt: '12345', timestamp: 1766900000 };
+
+    // 0. Microsoft Free (Edge / No Key)
+    const rMsFree = Providers.buildProviderRequest({ type: 'microsoft-free' }, Object.assign({}, baseReq, { text: 'A & B <s1>bold</s1>', hasInlineStyles: true }));
+    assert.ok(rMsFree.url.startsWith('https://edge.microsoft.com/translate/translatetext?'));
+    assert.ok(rMsFree.url.includes('to=zh-Hans'));
+    assert.ok(rMsFree.url.includes('textType=html'));
+    assert.equal(rMsFree.headers['Ocp-Apim-Subscription-Key'], undefined);
+    assert.equal(JSON.parse(rMsFree.body)[0], 'A &amp; B <s1>bold</s1>');
+    assert.equal(Providers.parseProviderResponse({ type: 'microsoft-free' }, 200, JSON.stringify([{ translations: [{ text: 'A &amp; B <s1>粗体</s1>' }] }])), 'A & B <s1>粗体</s1>');
+
+    // 1. OpenAI-compat
+    const rOpenAi = Providers.buildProviderRequest({ type: 'openai-compat', baseUrl: 'https://api.deepseek.com/v1', apiKey: 'sk-1', model: 'deepseek-chat' }, baseReq);
+    assert.equal(rOpenAi.url, 'https://api.deepseek.com/v1/chat/completions');
+    assert.equal(Providers.parseProviderResponse({ type: 'openai-compat' }, 200, JSON.stringify({ choices: [{ message: { content: '你好世界' } }] })), '你好世界');
+
+    // 2. Anthropic
+    const rAnth = Providers.buildProviderRequest({ type: 'anthropic', apiKey: 'ant-1', model: 'claude-3-5-sonnet-20241022' }, baseReq);
+    assert.equal(rAnth.headers['x-api-key'], 'ant-1');
+    assert.equal(Providers.parseProviderResponse({ type: 'anthropic' }, 200, JSON.stringify({ content: [{ type: 'text', text: '你好世界' }] })), '你好世界');
+
+    // 3. Gemini (header auth + skips thought:true parts)
+    const rGem = Providers.buildProviderRequest({ type: 'gemini', apiKey: 'gm-1', model: 'gemini-2.5-flash' }, baseReq);
+    assert.ok(rGem.url.includes('gemini-2.5-flash:generateContent') && !rGem.url.includes('gm-1'));
+    assert.equal(rGem.headers['x-goog-api-key'], 'gm-1');
+    assert.equal(Providers.parseProviderResponse({ type: 'gemini' }, 200, JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: 'thinking' }, { text: '你好世界' }] } }] })), '你好世界');
+
+    // 4. Azure OpenAI
+    const rAz = Providers.buildProviderRequest({ type: 'azure-openai', baseUrl: 'https://myres.openai.azure.com', deployment: 'gpt4o', apiVersion: '2024-06-01', apiKey: 'az-1' }, baseReq);
+    assert.ok(rAz.url.includes('/deployments/gpt4o/chat/completions?api-version=2024-06-01'));
+    assert.equal(rAz.headers['api-key'], 'az-1');
+
+    // 5. DeepL (Free + Pro + source_lang ZH mapping)
+    const rDl = Providers.buildProviderRequest({ type: 'deepl', apiKey: 'key:fx' }, Object.assign({}, baseReq, { hasInlineStyles: true }));
+    assert.equal(rDl.url, 'https://api-free.deepl.com/v2/translate');
+    assert.equal(JSON.parse(rDl.body).tag_handling, 'xml');
+    const rDlPro = Providers.buildProviderRequest({ type: 'deepl', apiKey: 'prokey', deeplTier: 'pro' }, { text: '你好', sourceLang: 'zh-CN', targetLang: 'en' });
+    assert.equal(rDlPro.url, 'https://api.deepl.com/v2/translate');
+    assert.equal(JSON.parse(rDlPro.body).source_lang, 'ZH');
+    assert.equal(Providers.parseProviderResponse({ type: 'deepl' }, 200, JSON.stringify({ translations: [{ text: '你好世界' }] })), '你好世界');
+
+    // 6. Baidu
+    const rBd = Providers.buildProviderRequest({ type: 'baidu', appId: 'app1', apiKey: 'sec1' }, baseReq);
+    assert.ok(rBd.body.includes('sign=' + Crypto.md5Hex('app1Hello world12345sec1')));
+    assert.equal(Providers.parseProviderResponse({ type: 'baidu' }, 200, JSON.stringify({ trans_result: [{ dst: '你好世界' }] })), '你好世界');
+
+    // 7. Tencent TC3
+    const rTc = Providers.buildProviderRequest({ type: 'tencent', appId: 'AKID1', apiKey: 'SECKEY1', region: 'ap-beijing' }, baseReq);
+    assert.ok(rTc.headers['Authorization'].startsWith('TC3-HMAC-SHA256 Credential=AKID1/'));
+    assert.equal(Providers.parseProviderResponse({ type: 'tencent' }, 200, JSON.stringify({ Response: { TargetText: '你好世界' } })), '你好世界');
+
+    // 8. Youdao v3
+    const rYd = Providers.buildProviderRequest({ type: 'youdao', appId: 'ydApp', apiKey: 'ydSec' }, baseReq);
+    assert.ok(rYd.body.includes('signType=v3'));
+    assert.equal(Providers.parseProviderResponse({ type: 'youdao' }, 200, JSON.stringify({ errorCode: '0', translation: ['你好世界'] })), '你好世界');
+
+    // 9. Microsoft Translator
+    const rMs = Providers.buildProviderRequest({ type: 'microsoft', apiKey: 'msKey', region: 'eastasia' }, baseReq);
+    assert.equal(rMs.headers['Ocp-Apim-Subscription-Region'], 'eastasia');
+    assert.equal(Providers.parseProviderResponse({ type: 'microsoft' }, 200, JSON.stringify([{ translations: [{ text: '你好世界' }] }])), '你好世界');
+
+    // 10. Google Cloud Translate (header auth)
+    const rGc = Providers.buildProviderRequest({ type: 'google', apiKey: 'gKey' }, baseReq);
+    assert.ok(!rGc.url.includes('gKey'));
+    assert.equal(rGc.headers['X-Goog-Api-Key'], 'gKey');
+    assert.equal(Providers.parseProviderResponse({ type: 'google' }, 200, JSON.stringify({ data: { translations: [{ translatedText: '你好世界' }] } })), '你好世界');
+
+    // 11. NiuTrans Open API
+    const rNiu = Providers.buildProviderRequest({ type: 'niutrans', apiKey: 'niuKey' }, baseReq);
+    assert.equal(JSON.parse(rNiu.body).apikey, 'niuKey');
+    assert.equal(Providers.parseProviderResponse({ type: 'niutrans' }, 200, JSON.stringify({ tgt_text: '你好世界' })), '你好世界');
+
+    // 12. Custom HTTP
+    const rCust = Providers.buildProviderRequest({
+      type: 'custom-http',
+      baseUrl: 'http://127.0.0.1:9000/tr',
+      bodyTemplate: '{"q":"{{text}}","to":"{{target}}"}',
+      responsePath: 'data.items[0].out'
+    }, baseReq);
+    assert.equal(JSON.parse(rCust.body).q, 'Hello world');
+    assert.equal(Providers.parseProviderResponse({ type: 'custom-http', responsePath: 'data.items[0].out' }, 200, JSON.stringify({ data: { items: [{ out: '你好世界' }] } })), '你好世界');
+  });
+
+  it('runs concurrent queue with retry, resume skip, smart skip and serialized writes against live local HTTP mock', async () => {
+    let callCount = 0;
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', c => body += c);
+      req.on('end', () => {
+        callCount++;
+        const parsed = JSON.parse(body);
+        const userMsg = parsed.messages[1].content;
+        // Inject one transient 429 to test retry backoff
+        if (callCount === 1) {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end('{"error":"rate limit"}');
+          return;
+        }
+        const rawLine = userMsg.split('\n').pop();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: '[ZH]' + rawLine } }] }));
+      });
+    });
+
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+
+    try {
+      const applied = [];
+      const runner = Queue.createTranslationRunner({
+        httpRequest: (httpReq) => new Promise((resolve, reject) => {
+          const r = http.request(httpReq.url, { method: httpReq.method, headers: httpReq.headers }, (resp) => {
+            let txt = '';
+            resp.on('data', d => txt += d);
+            resp.on('end', () => resolve({ status: resp.statusCode, body: txt }));
+          });
+          r.on('error', reject);
+          if (httpReq.body) r.write(httpReq.body);
+          r.end();
+        }),
+        applyTranslation: async (unit, payload) => {
+          applied.push({ id: unit.id, text: payload.translatedText, spans: payload.styledSpans });
+        }
+      });
+
+      const units = [
+        { id: 'u1', locationLabel: 'P1', text: 'Already done paragraph.', alreadyTranslated: true, runs: [] },
+        { id: 'u2', locationLabel: 'P2', text: '123456', alreadyTranslated: false, runs: [] },
+        { id: 'u3', locationLabel: 'P3', text: 'Hello bold world.', alreadyTranslated: false, runs: [
+          { start: 0, end: 6, bold: false, color: '#000000' },
+          { start: 6, end: 10, bold: true, color: '#DC2626' },
+          { start: 10, end: 17, bold: false, color: '#000000' }
+        ] },
+        { id: 'u4', locationLabel: 'P4', text: 'Second paragraph.', alreadyTranslated: false, runs: [] }
+      ];
+
+      const stats = await runner.run(units, {
+        profile: { type: 'openai-compat', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'test', model: 'mock' },
+        sourceLang: 'en',
+        targetLang: 'zh-CN',
+        concurrency: 2,
+        retries: 2,
+        resume: true,
+        smartSkip: true,
+        preserveInline: true
+      });
+
+      assert.equal(stats.translated, 2);
+      assert.equal(stats.skipped, 2);
+      assert.equal(stats.failed, 0);
+      assert.equal(applied.length, 2);
+      const u3 = applied.find(x => x.id === 'u3');
+      assert.ok(u3.text.includes('bold'));
+      assert.equal(u3.spans.length, 1);
+      assert.equal(u3.spans[0].style.bold, true);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('omits <s1> markup for non-XML MT providers like Baidu even when preserveInline is true', async () => {
+    let seenBody = '';
+    const runner = Queue.createTranslationRunner({
+      httpRequest: async (httpReq) => {
+        seenBody = httpReq.body;
+        return { status: 200, body: JSON.stringify({ trans_result: [{ dst: '粗体世界' }] }) };
+      },
+      applyTranslation: async () => {}
+    });
+    const stats = await runner.run([
+      {
+        id: 'u1', locationLabel: 'P1', text: 'Hello bold world.', alreadyTranslated: false,
+        runs: [
+          { start: 0, end: 6, bold: false, color: '#000000' },
+          { start: 6, end: 10, bold: true, color: '#DC2626' },
+          { start: 10, end: 17, bold: false, color: '#000000' }
+        ]
+      }
+    ], {
+      profile: { type: 'baidu', appId: 'a', apiKey: 'k' },
+      sourceLang: 'en', targetLang: 'zh-CN', preserveInline: true, smartSkip: false, resume: false
+    });
+    assert.equal(stats.translated, 1);
+    assert.ok(!seenBody.includes('%3Cs1%3E') && !seenBody.includes('<s1>'));
+  });
+
+  it('verifies WPS JSAPI translate adapter parity (nameToHl none=0, replace visual style & detached exportCopy)', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+
+    let origClosed = false;
+    let savedPath = '';
+    let copyClosed = false;
+    const copyBookmarks = [];
+    const copyDoc = {
+      Content: { InsertXML: () => {}, FormattedText: {} },
+      Bookmarks: {
+        ShowHidden: false,
+        get Count() { return copyBookmarks.length; },
+        Item: (i) => copyBookmarks[i - 1],
+        Exists: (n) => copyBookmarks.some(b => b.Name === n)
+      },
+      SaveAs2: (p) => { savedPath = p; },
+      Close: () => { copyClosed = true; }
+    };
+    const origDoc = {
+      Name: 'demo.docx',
+      Path: 'C:\\tmp',
+      FullName: 'C:\\tmp\\demo.docx',
+      WordOpenXML: '<pkg:package/>',
+      Close: () => { origClosed = true; }
+    };
+    const sandbox = {
+      Application: {
+        ActiveDocument: origDoc,
+        Documents: { Add: () => copyDoc }
+      },
+      console
+    };
+    sandbox.globalThis = sandbox;
+    const code = fs.readFileSync(path.join(__dirname, '../wps-js/wps-translate-adapter.js'), 'utf8');
+    vm.runInNewContext(code, sandbox);
+
+    const res = sandbox.WpsTranslateHost.invoke('doc.exportCopy', { mode: 'target' });
+    assert.equal(res.ok, true);
+    assert.ok(savedPath.endsWith('demo_译文.docx'));
+    assert.equal(copyClosed, true);
+    assert.equal(origClosed, false);
+    assert.ok(code.includes("none: 0") && code.includes("Object.prototype.hasOwnProperty.call(m, k)"));
+    assert.ok(code.includes("spaceBefore") && code.includes("spaceAfter"));
+  });
+
+  it('enforces MT glossary (word boundary + Baidu/Azure), strips <think>, chunks long paragraphs, and caches duplicates', async () => {
+    const Chunker = require('../core/src/engine/chunker.js');
+    // 1. Glossary word boundary & MT placeholder roundtrip
+    const gl = Glossary.parseGlossaryText('AI => 人工智能\n"Smith, John","约翰·史密斯"');
+    assert.equal(Glossary.matchRelevantTerms('He said main email', gl).length, 0);
+    const hits = Glossary.matchRelevantTerms('AI by Smith, John', gl);
+    assert.equal(hits.length, 2);
+    const prepAz = Glossary.prepareMtGlossary('<s1>AI</s1> engine', hits, 'microsoft', 'en', 'zh-CN');
+    assert.ok(prepAz.text.includes('<mstrans:dictionary translation="人工智能">AI</mstrans:dictionary>'));
+    const prepBd = Glossary.prepareMtGlossary('AI engine', hits, 'baidu', 'en', 'zh-CN');
+    const restBd = Glossary.restoreMtGlossary(prepBd.text + ' 引擎', prepBd.replacements);
+    assert.equal(restBd.missingCount, 0);
+    assert.equal(restBd.text, '人工智能 engine 引擎');
+
+    // 2. <think> + markdown fence stripping + o3 omits temperature
+    const rO3 = Providers.buildProviderRequest({ type: 'openai-compat', apiKey: 'sk', model: 'o3-mini' }, { text: 'hi', sourceLang: 'en', targetLang: 'zh-CN' });
+    assert.ok(!rO3.body.includes('temperature'));
+    assert.equal(Providers.parseProviderResponse({ type: 'openai-compat' }, 200, JSON.stringify({ choices: [{ message: { content: '<think>reasoning</think>\n```\n你好\n```' } }] })), '你好');
+
+    // 3. Tag-safe long paragraph chunker
+    const longTxt = 'Intro <s1>' + 'Hybrid engine test sentence. '.repeat(75) + '</s1> End.';
+    const chunks = Chunker.splitParagraphChunks(longTxt, 'tencent');
+    assert.ok(chunks.length >= 2);
+    chunks.forEach(c => assert.equal((c.match(/<s1>/g) || []).length, (c.match(/<\/s1>/g) || []).length));
+
+    // 4. Session cache avoids duplicate HTTP calls on identical repeated table headers
+    let httpCalls = 0;
+    const runner = Queue.createTranslationRunner({
+      httpRequest: async () => {
+        httpCalls++;
+        return { status: 200, body: JSON.stringify([{ translations: [{ text: '参数' }] }]) };
+      },
+      applyTranslation: async () => {}
+    });
+    const st = await runner.run([
+      { id: 'u1', locationLabel: 'T1', text: 'Parameter', alreadyTranslated: false, runs: [] },
+      { id: 'u2', locationLabel: 'T2', text: 'Parameter', alreadyTranslated: false, runs: [] },
+      { id: 'u3', locationLabel: 'T3', text: 'Parameter', alreadyTranslated: false, runs: [] }
+    ], { profile: { type: 'microsoft-free' }, sourceLang: 'en', targetLang: 'zh-CN', concurrency: 1, smartSkip: false, resume: false });
+    assert.equal(st.translated, 3);
+    assert.equal(st.cached, 2);
+    assert.equal(httpCalls, 1);
+  });
+});

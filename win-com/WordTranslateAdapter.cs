@@ -1,0 +1,1569 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace DocTranslatorAddIn
+{
+    public class WordTranslateAdapter : IDisposable
+    {
+        private const string OrigPrefix = "_DT_ORIG_";
+        private const string TrPrefix = "_DT_TR_";
+
+        private readonly dynamic _app;
+        private readonly Dictionary<string, dynamic> _unitRanges = new Dictionary<string, dynamic>();
+        private string _scannedDocKey = "";
+        private bool _externalUndoActive;
+
+        public WordTranslateAdapter(object application)
+        {
+            _app = application;
+        }
+
+        public void Dispose()
+        {
+            DisposeCachedRanges();
+        }
+
+        private static void ReleaseCom(object obj)
+        {
+            if (obj != null && Marshal.IsComObject(obj))
+            {
+                try { Marshal.ReleaseComObject(obj); } catch { }
+            }
+        }
+
+        public void DisposeCachedRanges()
+        {
+            foreach (var kv in _unitRanges) ReleaseCom((object)kv.Value);
+            _unitRanges.Clear();
+            _scannedDocKey = "";
+        }
+
+        private static string GetDocKey(dynamic doc)
+        {
+            string namePart = "";
+            try { namePart = Convert.ToString(doc.FullName) ?? ""; } catch { }
+            if (string.IsNullOrEmpty(namePart))
+            {
+                try { namePart = Convert.ToString(doc.Name) ?? ""; } catch { }
+            }
+            string ptrPart = "";
+            try
+            {
+                if (Marshal.IsComObject(doc))
+                {
+                    IntPtr unk = Marshal.GetIUnknownForObject(doc);
+                    ptrPart = unk.ToInt64().ToString();
+                    Marshal.Release(unk);
+                }
+            }
+            catch { }
+            return ptrPart + "|" + namePart;
+        }
+
+        private static void EnsureWritableDocument(dynamic doc)
+        {
+            try
+            {
+                if (Convert.ToBoolean(doc.Final))
+                    throw new InvalidOperationException("当前文档已标记为最终状态（只读），请先取消标记后再翻译。 / Document is marked as Final.");
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+
+            try
+            {
+                int pt = Convert.ToInt32(doc.ProtectionType);
+                if (pt != -1)
+                    throw new InvalidOperationException("当前文档已启用编辑保护，无法写入译文或修改视图。 / Document is protected against editing.");
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+
+            try
+            {
+                if (Convert.ToBoolean(doc.ReadOnly))
+                    throw new InvalidOperationException("当前文档为只读模式，请先另存为可写副本后再翻译。 / Document is Read-Only.");
+            }
+            catch (InvalidOperationException) { throw; }
+            catch { }
+        }
+
+        public object HandleSyncRpc(string method, Dictionary<string, object> p)
+        {
+            switch (method)
+            {
+                case "doc.checkWritable":
+                    {
+                        dynamic doc = GetActiveDocument();
+                        EnsureWritableDocument(doc);
+                        bool track = false;
+                        try { track = Convert.ToBoolean(doc.TrackRevisions); } catch { }
+                        return new Dictionary<string, object> { { "ok", true }, { "trackRevisions", track } };
+                    }
+                case "doc.scanUnits":
+                    return ScanUnits(p);
+                case "doc.applyTranslation":
+                    return ApplyTranslation(p);
+                case "doc.selectUnit":
+                    return SelectUnit(p);
+                case "doc.setViewMode":
+                    return SetViewMode(p);
+                case "doc.restoreOriginal":
+                    return RestoreOriginal();
+                case "doc.exportCopy":
+                    return ExportCopy(p);
+                case "doc.getSelectionText":
+                    return GetSelectionText();
+                case "doc.insertAtCursor":
+                    return InsertAtCursor(p);
+                case "doc.replaceSelection":
+                    return ReplaceSelection(p);
+                case "doc.beginUndoGroup":
+                    return BeginUndoGroup(p);
+                case "doc.endUndoGroup":
+                    return EndUndoGroup();
+                case "secrets.load":
+                    return new Dictionary<string, object> { { "data", SecretStore.Load() } };
+                case "secrets.save":
+                    SecretStore.Save(p != null && p.ContainsKey("data") ? p["data"] : null);
+                    return new Dictionary<string, object> { { "ok", true } };
+                default:
+                    throw new InvalidOperationException("Unknown RPC method: " + method);
+            }
+        }
+
+        private dynamic GetActiveDocument()
+        {
+            if (_app == null) throw new InvalidOperationException("Word/WPS Application not connected.");
+            int count = (int)_app.Documents.Count;
+            if (count == 0)
+            {
+                int pv = 0;
+                try { pv = Convert.ToInt32(_app.ProtectedViewWindows.Count); } catch { }
+                if (pv > 0)
+                    throw new InvalidOperationException("当前文档处于「受保护视图」，请先点击顶部黄色栏「启用编辑」后再翻译。 / Document is in Protected View; click 'Enable Editing' first.");
+                throw new InvalidOperationException("请先打开一个文档 / No active document open.");
+            }
+            return _app.ActiveDocument;
+        }
+
+        private static bool GetBool(Dictionary<string, object> p, string key, bool defVal)
+        {
+            if (p == null || !p.ContainsKey(key) || p[key] == null) return defVal;
+            try { return Convert.ToBoolean(p[key]); } catch { return defVal; }
+        }
+
+        private static string GetStr(Dictionary<string, object> p, string key, string defVal = "")
+        {
+            if (p == null || !p.ContainsKey(key) || p[key] == null) return defVal;
+            return Convert.ToString(p[key]) ?? defVal;
+        }
+
+        private static int GetInt(Dictionary<string, object> p, string key, int defVal = 0)
+        {
+            if (p == null || !p.ContainsKey(key) || p[key] == null) return defVal;
+            try { return Convert.ToInt32(p[key]); } catch { return defVal; }
+        }
+
+        private static string CleanText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return string.Empty;
+            return raw.TrimEnd('\r', '\n', '\x07');
+        }
+
+        private static string WordColorToHex(int bgr)
+        {
+            if (bgr < 0 || bgr == 9999999) return "AUTO";
+            int r = bgr & 0xFF;
+            int g = (bgr >> 8) & 0xFF;
+            int b = (bgr >> 16) & 0xFF;
+            return string.Format("#{0:X2}{1:X2}{2:X2}", r, g, b);
+        }
+
+        private static int HexToWordColor(string hex)
+        {
+            if (string.IsNullOrEmpty(hex)) return 0;
+            string s = hex.Trim().TrimStart('#');
+            if (s.Length != 6) return 0;
+            int rgb;
+            if (!int.TryParse(s, System.Globalization.NumberStyles.HexNumber, null, out rgb)) return 0;
+            int r = (rgb >> 16) & 0xFF;
+            int g = (rgb >> 8) & 0xFF;
+            int b = rgb & 0xFF;
+            return (b << 16) | (g << 8) | r;
+        }
+
+        private static string HighlightIndexToName(int idx)
+        {
+            switch (idx)
+            {
+                case 0: return "none";
+                case 7: return "yellow";
+                case 4: return "green";
+                case 3: return "turquoise";
+                case 5: return "pink";
+                case 6: return "red";
+                case 2: return "blue";
+                case 16: return "gray";
+                default: return idx > 0 && idx != 9999999 ? "yellow" : "none";
+            }
+        }
+
+        private static int NameToHighlightIndex(string name)
+        {
+            switch ((name ?? "yellow").ToLowerInvariant())
+            {
+                case "none": return 0;
+                case "green": return 4;
+                case "turquoise": return 3;
+                case "pink": return 5;
+                case "red": return 6;
+                case "blue": return 2;
+                case "gray": return 16;
+                default: return 7;
+            }
+        }
+
+        private static Dictionary<string, object> ReadRunMeta(dynamic rng, int start, int end)
+        {
+            bool bold = false, italic = false, underline = false, sup = false, sub = false;
+            string color = "AUTO", highlight = "none", fontName = "";
+            double fontSize = 0;
+
+            try { int v = Convert.ToInt32(rng.Font.Bold); bold = v != 0 && v != 9999999; } catch { }
+            try { int v = Convert.ToInt32(rng.Font.Italic); italic = v != 0 && v != 9999999; } catch { }
+            try { int v = Convert.ToInt32(rng.Font.Underline); underline = v != 0 && v != 9999999; } catch { }
+            try { int v = Convert.ToInt32(rng.Font.Superscript); sup = v != 0 && v != 9999999; } catch { }
+            try { int v = Convert.ToInt32(rng.Font.Subscript); sub = v != 0 && v != 9999999; } catch { }
+            try { color = WordColorToHex(Convert.ToInt32(rng.Font.Color)); } catch { }
+            try { highlight = HighlightIndexToName(Convert.ToInt32(rng.HighlightColorIndex)); } catch { }
+            try { fontName = Convert.ToString(rng.Font.Name) ?? ""; } catch { }
+            try
+            {
+                double sz = Convert.ToDouble(rng.Font.Size);
+                if (sz > 0 && sz < 10000) fontSize = sz;
+            }
+            catch { }
+
+            return new Dictionary<string, object>
+            {
+                { "start", start },
+                { "end", end },
+                { "bold", bold },
+                { "italic", italic },
+                { "underline", underline },
+                { "superscript", sup },
+                { "subscript", sub },
+                { "color", color },
+                { "highlight", highlight },
+                { "fontName", fontName },
+                { "fontSize", fontSize }
+            };
+        }
+
+        private static bool IsRangeMixed(dynamic rng)
+        {
+            try
+            {
+                int b = Convert.ToInt32(rng.Font.Bold);
+                int it = Convert.ToInt32(rng.Font.Italic);
+                int ul = Convert.ToInt32(rng.Font.Underline);
+                int c = Convert.ToInt32(rng.Font.Color);
+                int hl = Convert.ToInt32(rng.HighlightColorIndex);
+                int sup = Convert.ToInt32(rng.Font.Superscript);
+                int sub = Convert.ToInt32(rng.Font.Subscript);
+                return b == 9999999 || it == 9999999 || ul == 9999999 || c == 9999999 || hl == 9999999 || sup == 9999999 || sub == 9999999;
+            }
+            catch { return false; }
+        }
+
+        private static List<Dictionary<string, object>> ExtractRuns(dynamic paraRange, int textLen)
+        {
+            var runs = new List<Dictionary<string, object>>();
+            if (textLen <= 0) return runs;
+
+            if (!IsRangeMixed(paraRange))
+            {
+                runs.Add(ReadRunMeta(paraRange, 0, textLen));
+                return runs;
+            }
+
+            try
+            {
+                // Accumulate visible-text cursor so hyperlinks/hidden fields never misalign inline <sN> tags!
+                dynamic words = paraRange.Words;
+                int wc = Convert.ToInt32(words.Count);
+                int visPos = 0;
+                for (int i = 1; i <= wc && visPos < textLen; i++)
+                {
+                    dynamic wRng = words.Item(i);
+                    try
+                    {
+                        string wVis = CleanText(Convert.ToString(wRng.Text) ?? "");
+                        int wLen = wVis.Length;
+                        if (wLen <= 0) continue;
+                        int ws = visPos;
+                        int we = Math.Min(textLen, visPos + wLen);
+                        visPos = we;
+
+                        if (IsRangeMixed(wRng))
+                        {
+                            dynamic chars = wRng.Characters;
+                            int cc = Convert.ToInt32(chars.Count);
+                            int cPos = ws;
+                            for (int ci = 1; ci <= cc && cPos < we; ci++)
+                            {
+                                dynamic cRng = chars.Item(ci);
+                                try
+                                {
+                                    string cVis = CleanText(Convert.ToString(cRng.Text) ?? "");
+                                    int cLen = cVis.Length;
+                                    if (cLen <= 0) continue;
+                                    int cs = cPos;
+                                    int ce = Math.Min(we, cPos + cLen);
+                                    cPos = ce;
+                                    if (ce > cs) runs.Add(ReadRunMeta(cRng, cs, ce));
+                                }
+                                finally { ReleaseCom((object)cRng); }
+                            }
+                        }
+                        else
+                        {
+                            runs.Add(ReadRunMeta(wRng, ws, we));
+                        }
+                    }
+                    finally { ReleaseCom((object)wRng); }
+                }
+            }
+            catch
+            {
+                runs.Add(ReadRunMeta(paraRange, 0, textLen));
+            }
+            return runs;
+        }
+
+        private void CollectBookmarkInfo(dynamic doc, out List<Tuple<int, int, int>> trRanges, out Dictionary<string, Tuple<int, int, int>> origRanges, out HashSet<string> existingTrIds)
+        {
+            trRanges = new List<Tuple<int, int, int>>();
+            origRanges = new Dictionary<string, Tuple<int, int, int>>();
+            existingTrIds = new HashSet<string>();
+
+            try
+            {
+                bool prevShow = false;
+                try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+                try
+                {
+                    int bCount = Convert.ToInt32(doc.Bookmarks.Count);
+                    for (int i = 1; i <= bCount; i++)
+                    {
+                        dynamic bm = doc.Bookmarks.Item(i);
+                        try
+                        {
+                            string name = Convert.ToString(bm.Name) ?? "";
+                            if (!name.StartsWith(OrigPrefix) && !name.StartsWith(TrPrefix)) continue;
+                            dynamic r = bm.Range;
+                            try
+                            {
+                                int st = Convert.ToInt32(r.StoryType);
+                                int s = Convert.ToInt32(r.Start);
+                                int e = Convert.ToInt32(r.End);
+                                if (name.StartsWith(TrPrefix))
+                                {
+                                    trRanges.Add(Tuple.Create(st, s, e));
+                                    existingTrIds.Add(name.Substring(TrPrefix.Length));
+                                }
+                                else if (name.StartsWith(OrigPrefix))
+                                {
+                                    origRanges[name.Substring(OrigPrefix.Length)] = Tuple.Create(st, s, e);
+                                }
+                            }
+                            finally { ReleaseCom((object)r); }
+                        }
+                        finally { ReleaseCom((object)bm); }
+                    }
+                }
+                finally
+                {
+                    try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static bool IsParagraphInTrRange(dynamic rng, List<Tuple<int, int, int>> trRanges)
+        {
+            if (trRanges.Count == 0) return false;
+            try
+            {
+                int st = Convert.ToInt32(rng.StoryType);
+                int s = Convert.ToInt32(rng.Start);
+                int e = Convert.ToInt32(rng.End);
+                foreach (var tr in trRanges)
+                {
+                    if (tr.Item1 == st && s >= tr.Item2 && s < tr.Item3 && e <= tr.Item3 + 2)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool HasExistingTranslation(dynamic rng, Dictionary<string, Tuple<int, int, int>> origRanges, HashSet<string> existingTrIds)
+        {
+            if (origRanges.Count == 0) return false;
+            try
+            {
+                int st = Convert.ToInt32(rng.StoryType);
+                int s = Convert.ToInt32(rng.Start);
+                foreach (var kv in origRanges)
+                {
+                    if (!existingTrIds.Contains(kv.Key)) continue;
+                    var o = kv.Value;
+                    if (o.Item1 == st && Math.Abs(o.Item2 - s) <= 1)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void AddUnit(
+            List<Dictionary<string, object>> list,
+            string id,
+            string storyType,
+            string label,
+            dynamic rng,
+            bool incRuns,
+            List<Tuple<int, int, int>> trRanges,
+            Dictionary<string, Tuple<int, int, int>> origRanges,
+            HashSet<string> existingTrIds)
+        {
+            if (IsParagraphInTrRange(rng, trRanges)) return;
+
+            string raw;
+            try { raw = Convert.ToString(rng.Text) ?? ""; }
+            catch { return; }
+            string text = CleanText(raw);
+            if (string.IsNullOrEmpty(text)) return;
+
+            _unitRanges[id] = rng.Duplicate;
+
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", id },
+                { "storyType", storyType },
+                { "locationLabel", label },
+                { "text", text },
+                { "alreadyTranslated", HasExistingTranslation(rng, origRanges, existingTrIds) },
+                { "runs", incRuns ? ExtractRuns(rng, text.Length) : new List<Dictionary<string, object>>() }
+            });
+        }
+
+        private void ScanShapeUnits(
+            dynamic shapes,
+            List<Dictionary<string, object>> units,
+            bool incRuns,
+            List<Tuple<int, int, int>> trRanges,
+            Dictionary<string, Tuple<int, int, int>> origRanges,
+            HashSet<string> existingTrIds,
+            ref int shapeCounter)
+        {
+            if (shapes == null) return;
+            int shc = 0;
+            try { shc = Convert.ToInt32(shapes.Count); } catch { return; }
+            for (int s = 1; s <= shc; s++)
+            {
+                dynamic shp = null;
+                try
+                {
+                    shp = shapes.Item(s);
+                    int shType = 0;
+                    try { shType = Convert.ToInt32(shp.Type); } catch { }
+                    if (shType == 6)
+                    {
+                        try { ScanShapeUnits(shp.GroupItems, units, incRuns, trRanges, origRanges, existingTrIds, ref shapeCounter); } catch { }
+                        continue;
+                    }
+                    if (shType == 20)
+                    {
+                        try { ScanShapeUnits(shp.CanvasItems, units, incRuns, trRanges, origRanges, existingTrIds, ref shapeCounter); } catch { }
+                        continue;
+                    }
+                    if (Convert.ToInt32(shp.TextFrame.HasText) != 0)
+                    {
+                        shapeCounter++;
+                        int idxNum = shapeCounter;
+                        dynamic tr = shp.TextFrame.TextRange;
+                        try
+                        {
+                            int pc = Convert.ToInt32(tr.Paragraphs.Count);
+                            for (int pi = 1; pi <= pc; pi++)
+                            {
+                                dynamic pr = tr.Paragraphs.Item(pi).Range;
+                                try
+                                {
+                                    AddUnit(units, string.Format("tb_{0}_{1}", idxNum, pi), "textbox", "文本框 #" + idxNum, pr, incRuns, trRanges, origRanges, existingTrIds);
+                                }
+                                finally { ReleaseCom((object)pr); }
+                            }
+                        }
+                        finally { ReleaseCom((object)tr); }
+                    }
+                }
+                catch { }
+                finally { ReleaseCom((object)shp); }
+            }
+        }
+
+        private object ScanUnits(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            DisposeCachedRanges();
+            _scannedDocKey = GetDocKey(doc);
+
+            List<Tuple<int, int, int>> trRanges;
+            Dictionary<string, Tuple<int, int, int>> origRanges;
+            HashSet<string> existingTrIds;
+            CollectBookmarkInfo(doc, out trRanges, out origRanges, out existingTrIds);
+
+            var units = new List<Dictionary<string, object>>();
+            bool selOnly = GetBool(p, "selectionOnly", false);
+            bool incBody = GetBool(p, "body", true);
+            bool incTables = GetBool(p, "tables", true);
+            bool incHeaders = GetBool(p, "headers", false);
+            bool incFooters = GetBool(p, "footers", false);
+            bool incTextBoxes = GetBool(p, "textBoxes", true);
+            bool incFootnotes = GetBool(p, "footnotes", false);
+            bool incRuns = GetBool(p, "includeRuns", true);
+
+            if (selOnly)
+            {
+                dynamic sel = _app.Selection;
+                int selType = 0;
+                try { selType = Convert.ToInt32(sel.Type); } catch { }
+                if (selType == 7 || selType == 8)
+                {
+                    try
+                    {
+                        dynamic sr = sel.ShapeRange.Item(1);
+                        if (Convert.ToInt32(sr.TextFrame.HasText) != 0)
+                        {
+                            dynamic tr = sr.TextFrame.TextRange;
+                            int pc2 = Convert.ToInt32(tr.Paragraphs.Count);
+                            for (int i = 1; i <= pc2; i++)
+                            {
+                                dynamic pr = tr.Paragraphs.Item(i).Range;
+                                try { AddUnit(units, "sel_" + i, "selection", "选区 P" + i, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                                finally { ReleaseCom((object)pr); }
+                            }
+                            return new Dictionary<string, object> { { "units", units } };
+                        }
+                    }
+                    catch { }
+                    throw new InvalidOperationException("当前选中的是图形/图片对象，请先选中要翻译的文字段落。 / Selection is a non-text object.");
+                }
+                int pc = Convert.ToInt32(sel.Paragraphs.Count);
+                for (int i = 1; i <= pc; i++)
+                {
+                    dynamic pr = sel.Paragraphs.Item(i).Range;
+                    try { AddUnit(units, "sel_" + i, "selection", "选区 P" + i, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                    finally { ReleaseCom((object)pr); }
+                }
+                return new Dictionary<string, object> { { "units", units } };
+            }
+
+            if (incBody)
+            {
+                int pc = Convert.ToInt32(doc.Paragraphs.Count);
+                int idx = 0;
+                for (int i = 1; i <= pc; i++)
+                {
+                    dynamic pr = doc.Paragraphs.Item(i).Range;
+                    try
+                    {
+                        bool inTable = false;
+                        try { inTable = Convert.ToBoolean(pr.Information(12)); } catch { }
+                        if (inTable && incTables) continue;
+                        idx++;
+                        AddUnit(units, "body_" + i, "body", "正文 P" + idx, pr, incRuns, trRanges, origRanges, existingTrIds);
+                    }
+                    finally { ReleaseCom((object)pr); }
+                }
+            }
+
+            if (incTables)
+            {
+                int tc = 0;
+                try { tc = Convert.ToInt32(doc.Tables.Count); } catch { }
+                for (int t = 1; t <= tc; t++)
+                {
+                    dynamic tbl = null;
+                    try
+                    {
+                        tbl = doc.Tables.Item(t);
+                        dynamic cells = tbl.Range.Cells;
+                        int cellCount = Convert.ToInt32(cells.Count);
+                        for (int ci = 1; ci <= cellCount; ci++)
+                        {
+                            dynamic cell = null;
+                            try
+                            {
+                                cell = cells.Item(ci);
+                                int r = 0, c = 0;
+                                try { r = Convert.ToInt32(cell.RowIndex); c = Convert.ToInt32(cell.ColumnIndex); } catch { }
+                                int cpc = Convert.ToInt32(cell.Range.Paragraphs.Count);
+                                for (int cp = 1; cp <= cpc; cp++)
+                                {
+                                    dynamic pr = cell.Range.Paragraphs.Item(cp).Range;
+                                    try
+                                    {
+                                        AddUnit(units, string.Format("tbl_{0}_{1}_{2}_{3}_{4}", t, ci, r, c, cp), "table",
+                                            string.Format("表{0} R{1}C{2}", t, r, c), pr, incRuns, trRanges, origRanges, existingTrIds);
+                                    }
+                                    finally { ReleaseCom((object)pr); }
+                                }
+                            }
+                            catch { }
+                            finally { ReleaseCom((object)cell); }
+                        }
+                    }
+                    catch { }
+                    finally { ReleaseCom((object)tbl); }
+                }
+            }
+
+            if (incHeaders || incFooters)
+            {
+                try
+                {
+                    int sc = Convert.ToInt32(doc.Sections.Count);
+                    for (int s = 1; s <= sc; s++)
+                    {
+                        dynamic sec = doc.Sections.Item(s);
+                        try
+                        {
+                            for (int hi = 1; hi <= 3; hi++)
+                            {
+                                if (incHeaders)
+                                {
+                                    try
+                                    {
+                                        dynamic h = sec.Headers.Item(hi);
+                                        if (Convert.ToBoolean(h.Exists) && (s == 1 || !Convert.ToBoolean(h.LinkToPrevious)))
+                                        {
+                                            int pc = Convert.ToInt32(h.Range.Paragraphs.Count);
+                                            for (int pi = 1; pi <= pc; pi++)
+                                            {
+                                                dynamic pr = h.Range.Paragraphs.Item(pi).Range;
+                                                try { AddUnit(units, string.Format("hdr_{0}_{1}_{2}", s, hi, pi), "header", "页眉 S" + s, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                                                finally { ReleaseCom((object)pr); }
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                                if (incFooters)
+                                {
+                                    try
+                                    {
+                                        dynamic f = sec.Footers.Item(hi);
+                                        if (Convert.ToBoolean(f.Exists) && (s == 1 || !Convert.ToBoolean(f.LinkToPrevious)))
+                                        {
+                                            int pc = Convert.ToInt32(f.Range.Paragraphs.Count);
+                                            for (int pi = 1; pi <= pc; pi++)
+                                            {
+                                                dynamic pr = f.Range.Paragraphs.Item(pi).Range;
+                                                try { AddUnit(units, string.Format("ftr_{0}_{1}_{2}", s, hi, pi), "footer", "页脚 S" + s, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                                                finally { ReleaseCom((object)pr); }
+                                            }
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                        }
+                        finally { ReleaseCom((object)sec); }
+                    }
+                }
+                catch { }
+            }
+
+            if (incTextBoxes)
+            {
+                int shCounter = 0;
+                try { ScanShapeUnits(doc.Shapes, units, incRuns, trRanges, origRanges, existingTrIds, ref shCounter); } catch { }
+            }
+
+            if (incFootnotes)
+            {
+                try
+                {
+                    int fnc = Convert.ToInt32(doc.Footnotes.Count);
+                    for (int f = 1; f <= fnc; f++)
+                    {
+                        dynamic fn = doc.Footnotes.Item(f);
+                        try
+                        {
+                            int pc = Convert.ToInt32(fn.Range.Paragraphs.Count);
+                            for (int pi = 1; pi <= pc; pi++)
+                            {
+                                dynamic pr = fn.Range.Paragraphs.Item(pi).Range;
+                                try { AddUnit(units, string.Format("fn_{0}_{1}", f, pi), "footnote", "脚注 #" + f, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                                finally { ReleaseCom((object)pr); }
+                            }
+                        }
+                        finally { ReleaseCom((object)fn); }
+                    }
+                }
+                catch { }
+                try
+                {
+                    int enc = Convert.ToInt32(doc.Endnotes.Count);
+                    for (int e = 1; e <= enc; e++)
+                    {
+                        dynamic en = doc.Endnotes.Item(e);
+                        try
+                        {
+                            int pc = Convert.ToInt32(en.Range.Paragraphs.Count);
+                            for (int pi = 1; pi <= pc; pi++)
+                            {
+                                dynamic pr = en.Range.Paragraphs.Item(pi).Range;
+                                try { AddUnit(units, string.Format("en_{0}_{1}", e, pi), "endnote", "尾注 #" + e, pr, incRuns, trRanges, origRanges, existingTrIds); }
+                                finally { ReleaseCom((object)pr); }
+                            }
+                        }
+                        finally { ReleaseCom((object)en); }
+                    }
+                }
+                catch { }
+            }
+
+            return new Dictionary<string, object> { { "units", units } };
+        }
+
+        private class ParaFormatSnapshot
+        {
+            public string FontName = "";
+            public string FontNameFarEast = "";
+            public string FontNameAscii = "";
+            public float FontSize = -1;
+            public int Bold = 9999999;
+            public int Italic = 9999999;
+            public int Underline = 9999999;
+            public int Color = 9999999;
+            public int Alignment = -1;
+            public float LeftIndent = 0;
+            public float RightIndent = 0;
+            public float FirstLineIndent = 0;
+            public int LineSpacingRule = 0;
+            public float LineSpacing = 0;
+            public float SpaceBefore = 0;
+            public float SpaceAfter = 0;
+            public bool HadList = false;
+            public int OutlineLevel = 10;
+        }
+
+        private static ParaFormatSnapshot CaptureParaFormat(dynamic rng)
+        {
+            var s = new ParaFormatSnapshot();
+            dynamic sample = null;
+            try
+            {
+                sample = rng;
+                try { if (Convert.ToInt32(rng.Characters.Count) > 0) sample = rng.Characters.Item(1); } catch { }
+
+                try { s.FontName = Convert.ToString(sample.Font.Name) ?? ""; } catch { }
+                try { s.FontNameFarEast = Convert.ToString(sample.Font.NameFarEast) ?? ""; } catch { }
+                try { s.FontNameAscii = Convert.ToString(sample.Font.NameAscii) ?? ""; } catch { }
+                try
+                {
+                    float sz = Convert.ToSingle(sample.Font.Size);
+                    if (sz > 0 && sz < 1000) s.FontSize = sz;
+                }
+                catch { }
+
+                try { int b = Convert.ToInt32(rng.Font.Bold); if (b != 9999999) s.Bold = b; } catch { }
+                try { int it = Convert.ToInt32(rng.Font.Italic); if (it != 9999999) s.Italic = it; } catch { }
+                try { int ul = Convert.ToInt32(rng.Font.Underline); if (ul != 9999999) s.Underline = ul; } catch { }
+                try { int col = Convert.ToInt32(rng.Font.Color); if (col != 9999999) s.Color = col; } catch { }
+
+                try { s.Alignment = Convert.ToInt32(rng.ParagraphFormat.Alignment); } catch { }
+                try { s.LeftIndent = Convert.ToSingle(rng.ParagraphFormat.LeftIndent); } catch { }
+                try { s.RightIndent = Convert.ToSingle(rng.ParagraphFormat.RightIndent); } catch { }
+                try { s.FirstLineIndent = Convert.ToSingle(rng.ParagraphFormat.FirstLineIndent); } catch { }
+                try { s.LineSpacingRule = Convert.ToInt32(rng.ParagraphFormat.LineSpacingRule); } catch { }
+                try { s.LineSpacing = Convert.ToSingle(rng.ParagraphFormat.LineSpacing); } catch { }
+                try { s.SpaceBefore = Convert.ToSingle(rng.ParagraphFormat.SpaceBefore); } catch { }
+                try { s.SpaceAfter = Convert.ToSingle(rng.ParagraphFormat.SpaceAfter); } catch { }
+                try { s.HadList = Convert.ToInt32(rng.ListFormat.ListType) != 0; } catch { }
+                try { s.OutlineLevel = Convert.ToInt32(rng.ParagraphFormat.OutlineLevel); } catch { }
+            }
+            catch { }
+            finally
+            {
+                if (!object.ReferenceEquals(sample, rng)) ReleaseCom((object)sample);
+            }
+            return s;
+        }
+
+        private static void ApplyParaFormat(dynamic trTextRng, dynamic trParaRng, ParaFormatSnapshot s, bool stripNumbering)
+        {
+            if (stripNumbering)
+            {
+                try
+                {
+                    if (Convert.ToInt32(trParaRng.ListFormat.ListType) != 0)
+                        trParaRng.ListFormat.RemoveNumbers();
+                }
+                catch { }
+                try
+                {
+                    if (s.OutlineLevel < 10)
+                        trParaRng.ParagraphFormat.OutlineLevel = 10;
+                }
+                catch { }
+            }
+
+            try { if (!string.IsNullOrEmpty(s.FontName)) trTextRng.Font.Name = s.FontName; } catch { }
+            try { if (!string.IsNullOrEmpty(s.FontNameFarEast)) trTextRng.Font.NameFarEast = s.FontNameFarEast; } catch { }
+            try { if (!string.IsNullOrEmpty(s.FontNameAscii)) trTextRng.Font.NameAscii = s.FontNameAscii; } catch { }
+            try { if (s.FontSize > 0) trTextRng.Font.Size = s.FontSize; } catch { }
+            try { if (s.Bold != 9999999) trTextRng.Font.Bold = s.Bold; } catch { }
+            try { if (s.Italic != 9999999) trTextRng.Font.Italic = s.Italic; } catch { }
+            try { if (s.Underline != 9999999) trTextRng.Font.Underline = s.Underline; } catch { }
+            try { if (s.Color != 9999999) trTextRng.Font.Color = s.Color; } catch { }
+
+            try { if (s.Alignment >= 0) trParaRng.ParagraphFormat.Alignment = s.Alignment; } catch { }
+            try { trParaRng.ParagraphFormat.LeftIndent = s.LeftIndent; } catch { }
+            try { trParaRng.ParagraphFormat.RightIndent = s.RightIndent; } catch { }
+            try { trParaRng.ParagraphFormat.FirstLineIndent = s.HadList ? 0 : s.FirstLineIndent; } catch { }
+            try { trParaRng.ParagraphFormat.LineSpacingRule = s.LineSpacingRule; } catch { }
+            try { if (s.LineSpacing > 0 && s.LineSpacing < 1000) trParaRng.ParagraphFormat.LineSpacing = s.LineSpacing; } catch { }
+            try { if (s.SpaceBefore >= 0 && s.SpaceBefore < 1000) trParaRng.ParagraphFormat.SpaceBefore = s.SpaceBefore; } catch { }
+            try { if (s.SpaceAfter >= 0 && s.SpaceAfter < 1000) trParaRng.ParagraphFormat.SpaceAfter = s.SpaceAfter; } catch { }
+        }
+
+        private static void ApplyInlineSpans(dynamic trTextRng, IEnumerable styledSpans, Dictionary<string, object> baseStyle, string visualStyle, int textLen)
+        {
+            if (styledSpans == null) return;
+            bool baseBold = baseStyle != null && GetBool(baseStyle, "bold", false);
+            bool baseItalic = baseStyle != null && GetBool(baseStyle, "italic", false);
+            bool baseUnderline = baseStyle != null && GetBool(baseStyle, "underline", false);
+
+            int baseStart = Convert.ToInt32(trTextRng.Start);
+            foreach (object obj in styledSpans)
+            {
+                var sp = obj as Dictionary<string, object>;
+                if (sp == null) continue;
+                int s = GetInt(sp, "start");
+                int e = GetInt(sp, "end");
+                if (s < 0) s = 0;
+                if (e > textLen) e = textLen;
+                if (e <= s) continue;
+                var style = sp.ContainsKey("style") ? sp["style"] as Dictionary<string, object> : null;
+                if (style == null) continue;
+
+                dynamic sub = null;
+                try
+                {
+                    sub = trTextRng.Duplicate;
+                    sub.SetRange(baseStart + s, baseStart + e);
+                    bool b = GetBool(style, "bold", false);
+                    bool it = GetBool(style, "italic", false);
+                    bool ul = GetBool(style, "underline", false);
+                    if (b) sub.Font.Bold = 1; else if (baseBold) sub.Font.Bold = 0;
+                    if (it) sub.Font.Italic = 1; else if (baseItalic) sub.Font.Italic = 0;
+                    if (ul) sub.Font.Underline = 1; else if (baseUnderline) sub.Font.Underline = 0;
+                    if (GetBool(style, "superscript", false)) sub.Font.Superscript = 1;
+                    if (GetBool(style, "subscript", false)) sub.Font.Subscript = 1;
+                    string col = GetStr(style, "color");
+                    if (!string.IsNullOrEmpty(col) && col != "AUTO")
+                    {
+                        sub.Font.Color = HexToWordColor(col);
+                    }
+                    string hl = GetStr(style, "highlight", "none");
+                    if (visualStyle != "highlight" && !string.IsNullOrEmpty(hl) && hl != "none")
+                    {
+                        sub.HighlightColorIndex = NameToHighlightIndex(hl);
+                    }
+                }
+                catch { }
+                finally { ReleaseCom((object)sub); }
+            }
+        }
+
+        private object BeginUndoGroup(Dictionary<string, object> p)
+        {
+            string label = GetStr(p, "label", "文档翻译");
+            if (!_externalUndoActive)
+            {
+                try { _app.UndoRecord.StartCustomRecord(label); _externalUndoActive = true; } catch { }
+            }
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+
+        private object EndUndoGroup()
+        {
+            if (_externalUndoActive)
+            {
+                _externalUndoActive = false;
+                try { _app.UndoRecord.EndCustomRecord(); } catch { }
+            }
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+
+        private object SelectUnit(Dictionary<string, object> p)
+        {
+            string unitId = GetStr(p, "unitId");
+            dynamic rng = null;
+            if (string.IsNullOrEmpty(unitId) || !_unitRanges.TryGetValue(unitId, out rng) || rng == null)
+                return new Dictionary<string, object> { { "ok", false } };
+            try
+            {
+                int storyType = 1;
+                try { storyType = Convert.ToInt32(rng.StoryType); } catch { }
+                if (storyType >= 6 && storyType <= 11)
+                {
+                    try { _app.ActiveWindow.View.SeekView = (storyType == 6 || storyType == 7 || storyType == 10) ? 9 : 10; } catch { }
+                }
+                rng.Select();
+                _app.ActiveWindow.ScrollIntoView(rng, true);
+                return new Dictionary<string, object> { { "ok", true } };
+            }
+            catch (Exception ex)
+            {
+                DiagLog.Warn("WordTranslateAdapter", "SelectUnit failed: " + ex.Message);
+                return new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } };
+            }
+        }
+
+        private object ApplyTranslation(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            string unitId = GetStr(p, "unitId");
+            var payload = p != null && p.ContainsKey("payload") ? p["payload"] as Dictionary<string, object> : null;
+            if (string.IsNullOrEmpty(unitId) || payload == null)
+                return new Dictionary<string, object> { { "ok", false } };
+
+            dynamic origRng;
+            if (!_unitRanges.TryGetValue(unitId, out origRng) || origRng == null)
+                return new Dictionary<string, object> { { "ok", false } };
+
+            if (!string.IsNullOrEmpty(_scannedDocKey) && GetDocKey(doc) != _scannedDocKey)
+                throw new InvalidOperationException("当前活动文档已切换，已停止写入以避免误写其他文档。");
+
+            // Normalize CRLF, bare CR, and LF -> vertical tab (\v) so paragraph bookmarks are never split unexpectedly
+            string translatedText = GetStr(payload, "translatedText").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
+            if (string.IsNullOrEmpty(translatedText))
+                return new Dictionary<string, object> { { "ok", true } };
+
+            string placement = GetStr(payload, "placement", "below");
+            string visualStyle = GetStr(payload, "visualStyle", "inherit");
+            string transColor = GetStr(payload, "translationColor", "#1D4ED8");
+            string hlColor = GetStr(payload, "highlightColor", "yellow");
+            bool stripNumbering = GetBool(payload, "stripNumbering", true);
+            var styledSpans = payload.ContainsKey("styledSpans") ? payload["styledSpans"] as IEnumerable : null;
+            var baseStyle = payload.ContainsKey("baseStyle") ? payload["baseStyle"] as Dictionary<string, object> : null;
+
+            ParaFormatSnapshot fmt = CaptureParaFormat(origRng);
+            string rawOrig = Convert.ToString(origRng.Text) ?? "";
+            bool isCellEnd = rawOrig.EndsWith("\x07");
+            int origStart = Convert.ToInt32(origRng.Start);
+            int origEnd = Convert.ToInt32(origRng.End);
+
+            // Probe Range.End BEFORE opening UndoRecord so neither hyperlinks nor 1/2-unit cell marks ever split mid-paragraph
+            int insertPos = origEnd;
+            if (isCellEnd || rawOrig.EndsWith("\r"))
+            {
+                dynamic endProbe = null;
+                try
+                {
+                    endProbe = origRng.Duplicate;
+                    endProbe.MoveEnd(1, -1); // wdCharacter = 1
+                    insertPos = Convert.ToInt32(endProbe.End);
+                    string probeTxt = Convert.ToString(endProbe.Text) ?? "";
+                    if (isCellEnd && (probeTxt.EndsWith("\r") || probeTxt.EndsWith("\x07")))
+                    {
+                        endProbe.MoveEnd(1, -1);
+                        insertPos = Convert.ToInt32(endProbe.End);
+                    }
+                }
+                catch
+                {
+                    insertPos = Math.Min(origEnd, origStart + CleanText(rawOrig).Length);
+                }
+                finally { ReleaseCom((object)endProbe); }
+            }
+            if (insertPos < origStart) insertPos = origStart;
+            int origSpanLen = insertPos - origStart;
+            string tagId = Guid.NewGuid().ToString("N").Substring(0, 10);
+
+            bool prevUpdate = true;
+            bool prevTrack = false;
+            bool undoStarted = false;
+            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
+            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译"); undoStarted = true; } } catch { }
+
+            try
+            {
+                if (placement == "replace")
+                {
+                    dynamic targetRng = origRng.Duplicate;
+                    try
+                    {
+                        targetRng.SetRange(origStart, insertPos);
+                        targetRng.Text = translatedText;
+                        if (visualStyle == "color") { try { targetRng.Font.Color = HexToWordColor(transColor); } catch { } }
+                        else if (visualStyle == "highlight") { try { targetRng.HighlightColorIndex = NameToHighlightIndex(hlColor); } catch { } }
+                        ApplyInlineSpans(targetRng, styledSpans, baseStyle, visualStyle, translatedText.Length);
+                    }
+                    finally { ReleaseCom((object)targetRng); }
+                    return new Dictionary<string, object> { { "ok", true } };
+                }
+
+                if (placement == "above")
+                {
+                    dynamic insRng = origRng.Duplicate;
+                    dynamic trTextRng = null, trParaRng = null, newOrigRng = null;
+                    try
+                    {
+                        insRng.SetRange(origStart, origStart);
+                        insRng.Text = translatedText + "\r";
+
+                        trTextRng = origRng.Duplicate;
+                        trTextRng.SetRange(origStart, origStart + translatedText.Length);
+                        trParaRng = origRng.Duplicate;
+                        trParaRng.SetRange(origStart, origStart + translatedText.Length + 1);
+
+                        ApplyParaFormat(trTextRng, trParaRng, fmt, stripNumbering);
+                        if (visualStyle == "color") { try { trTextRng.Font.Color = HexToWordColor(transColor); } catch { } }
+                        else if (visualStyle == "highlight") { try { trTextRng.HighlightColorIndex = NameToHighlightIndex(hlColor); } catch { } }
+                        ApplyInlineSpans(trTextRng, styledSpans, baseStyle, visualStyle, translatedText.Length);
+
+                        int newOrigStart = origStart + translatedText.Length + 1;
+                        newOrigRng = origRng.Duplicate;
+                        newOrigRng.SetRange(newOrigStart, newOrigStart + origSpanLen + (isCellEnd ? 0 : 1));
+                        try { doc.Bookmarks.Add(TrPrefix + tagId, trParaRng); } catch (Exception bEx) { DiagLog.Warn("Bookmarks", "Add TR(above) failed: " + bEx.Message); }
+                        try { doc.Bookmarks.Add(OrigPrefix + tagId, newOrigRng); } catch (Exception bEx) { DiagLog.Warn("Bookmarks", "Add ORIG(above) failed: " + bEx.Message); }
+                    }
+                    finally
+                    {
+                        ReleaseCom((object)insRng); ReleaseCom((object)trTextRng); ReleaseCom((object)trParaRng); ReleaseCom((object)newOrigRng);
+                    }
+                    return new Dictionary<string, object> { { "ok", true } };
+                }
+
+                // Default placement: "below"
+                dynamic belowIns = origRng.Duplicate;
+                dynamic trTxtRng = null, trFullRng = null, origTrackRng = null;
+                try
+                {
+                    belowIns.SetRange(insertPos, insertPos);
+                    belowIns.Text = "\r" + translatedText;
+
+                    int trTextStart = insertPos + 1;
+                    int trTextEnd = trTextStart + translatedText.Length;
+
+                    trTxtRng = origRng.Duplicate;
+                    trTxtRng.SetRange(trTextStart, trTextEnd);
+                    trFullRng = origRng.Duplicate;
+                    trFullRng.SetRange(trTextStart, trTextEnd + (isCellEnd ? 0 : 1));
+
+                    ApplyParaFormat(trTxtRng, trFullRng, fmt, stripNumbering);
+                    if (visualStyle == "color") { try { trTxtRng.Font.Color = HexToWordColor(transColor); } catch { } }
+                    else if (visualStyle == "highlight") { try { trTxtRng.HighlightColorIndex = NameToHighlightIndex(hlColor); } catch { } }
+                    ApplyInlineSpans(trTxtRng, styledSpans, baseStyle, visualStyle, translatedText.Length);
+
+                    origTrackRng = origRng.Duplicate;
+                    origTrackRng.SetRange(origStart, insertPos + 1);
+
+                    try { doc.Bookmarks.Add(OrigPrefix + tagId, origTrackRng); } catch (Exception bEx) { DiagLog.Warn("Bookmarks", "Add ORIG(below) failed: " + bEx.Message); }
+                    try { doc.Bookmarks.Add(TrPrefix + tagId, trFullRng); } catch (Exception bEx) { DiagLog.Warn("Bookmarks", "Add TR(below) failed: " + bEx.Message); }
+                }
+                finally
+                {
+                    ReleaseCom((object)belowIns); ReleaseCom((object)trTxtRng); ReleaseCom((object)trFullRng); ReleaseCom((object)origTrackRng);
+                }
+            }
+            finally
+            {
+                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                try { _app.ScreenUpdating = prevUpdate; } catch { }
+            }
+
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+
+        private List<KeyValuePair<string, int>> GetTrackedBookmarkEntries(object docObj, string prefix)
+        {
+            dynamic doc = docObj;
+            var found = new List<KeyValuePair<string, int>>();
+            bool prevShow = false;
+            try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+            try
+            {
+                int cnt = Convert.ToInt32(doc.Bookmarks.Count);
+                for (int i = 1; i <= cnt; i++)
+                {
+                    dynamic bm = doc.Bookmarks.Item(i);
+                    try
+                    {
+                        string name = Convert.ToString(bm.Name) ?? "";
+                        if (name.StartsWith(prefix))
+                        {
+                            int st = 0;
+                            try { st = Convert.ToInt32(bm.Range.Start); } catch { }
+                            found.Add(new KeyValuePair<string, int>(name, st));
+                        }
+                    }
+                    finally { ReleaseCom((object)bm); }
+                }
+            }
+            finally
+            {
+                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+            }
+            return found;
+        }
+
+        private static int CompareEntriesDesc(KeyValuePair<string, int> a, KeyValuePair<string, int> b)
+        {
+            return b.Value.CompareTo(a.Value);
+        }
+
+        private static void SafeDeleteBookmark(object docObj, string name)
+        {
+            dynamic doc = docObj;
+            try
+            {
+                if (Convert.ToBoolean(doc.Bookmarks.Exists(name)))
+                    doc.Bookmarks.Item(name).Delete();
+            }
+            catch { }
+        }
+
+        private object SetViewMode(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            string mode = GetStr(p, "mode", "bilingual");
+            bool hideOrig = mode == "target";
+            bool hideTr = mode == "source";
+
+            bool prevUpdate = true;
+            bool prevTrack = false;
+            bool undoStarted = false;
+            int prevScroll = -1;
+            try { prevScroll = Convert.ToInt32(_app.ActiveWindow.ActivePane.VerticalPercentScrolled); } catch { }
+            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
+            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+            bool prevShow = false;
+            try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译视图切换"); undoStarted = true; } } catch { }
+            try
+            {
+                foreach (var entry in GetTrackedBookmarkEntries((object)doc, OrigPrefix))
+                {
+                    try
+                    {
+                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
+                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = hideOrig ? 1 : 0;
+                    }
+                    catch { }
+                }
+                foreach (var entry in GetTrackedBookmarkEntries((object)doc, TrPrefix))
+                {
+                    try
+                    {
+                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
+                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = hideTr ? 1 : 0;
+                    }
+                    catch { }
+                }
+                // Disable ShowAll (¶) as well as ShowHiddenText when hiding text, otherwise Word keeps hidden text visible!
+                try
+                {
+                    if (mode != "bilingual") _app.ActiveWindow.View.ShowAll = false;
+                    _app.ActiveWindow.View.ShowHiddenText = false;
+                }
+                catch { }
+            }
+            finally
+            {
+                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+                if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                if (prevScroll >= 0) { try { _app.ActiveWindow.ActivePane.VerticalPercentScrolled = prevScroll; } catch { } }
+                try { _app.ScreenUpdating = prevUpdate; } catch { }
+            }
+
+            return new Dictionary<string, object> { { "ok", true }, { "mode", mode } };
+        }
+
+        private class DeletePlanEntry
+        {
+            public string Name;
+            public bool DeletePrecedingCr;
+        }
+
+        /// Pre-computes safe deletion strategy BEFORE StartCustomRecord so WPS never receives an E_FAIL mid-transaction!
+        private List<DeletePlanEntry> BuildSafeDeletePlan(object docObj, string targetPrefix, string pairPrefix)
+        {
+            dynamic doc = docObj;
+            var entries = GetTrackedBookmarkEntries((object)doc, targetPrefix);
+            entries.Sort(CompareEntriesDesc);
+            var plan = new List<DeletePlanEntry>(entries.Count);
+
+            foreach (var entry in entries)
+            {
+                bool delPrev = false;
+                try
+                {
+                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key))) continue;
+                    dynamic bm = doc.Bookmarks.Item(entry.Key);
+                    dynamic rng = bm.Range.Duplicate;
+                    try
+                    {
+                        string raw = Convert.ToString(rng.Text) ?? "";
+                        int s = Convert.ToInt32(rng.Start);
+                        int e = Convert.ToInt32(rng.End);
+
+                        bool isPlacedBeforePair = false;
+                        string pairName = pairPrefix + entry.Key.Substring(targetPrefix.Length);
+                        try
+                        {
+                            if (Convert.ToBoolean(doc.Bookmarks.Exists(pairName)))
+                            {
+                                int pairS = Convert.ToInt32(doc.Bookmarks.Item(pairName).Range.Start);
+                                if (pairS >= e - 1) isPlacedBeforePair = true;
+                            }
+                        }
+                        catch { }
+
+                        if (!isPlacedBeforePair)
+                        {
+                            bool endsWithCr = raw.EndsWith("\r") && !raw.EndsWith("\x07");
+                            int storyEnd = int.MaxValue;
+                            try { storyEnd = Convert.ToInt32(rng.StoryLength); }
+                            catch { try { storyEnd = Convert.ToInt32(doc.Content.End); } catch { } }
+                            bool isAtStoryEnd = (e >= storyEnd);
+                            if ((!endsWithCr || isAtStoryEnd) && s > 0)
+                            {
+                                dynamic prevCh = rng.Duplicate;
+                                try
+                                {
+                                    prevCh.SetRange(s - 1, s);
+                                    if (Convert.ToString(prevCh.Text) == "\r") delPrev = true;
+                                }
+                                finally { ReleaseCom((object)prevCh); }
+                            }
+                        }
+                    }
+                    finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                }
+                catch { }
+                plan.Add(new DeletePlanEntry { Name = entry.Key, DeletePrecedingCr = delPrev });
+            }
+            return plan;
+        }
+
+        private object RestoreOriginal()
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            int removed = 0;
+
+            bool prevUpdate = true;
+            bool prevTrack = false;
+            bool prevShow = false;
+            int prevScroll = -1;
+            try { prevScroll = Convert.ToInt32(_app.ActiveWindow.ActivePane.VerticalPercentScrolled); } catch { }
+            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
+            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+            try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+
+            // Pre-compute read-only probes BEFORE StartCustomRecord (prevents WPS UndoRecord E_FAIL rollback!)
+            var origEntries = GetTrackedBookmarkEntries((object)doc, OrigPrefix);
+            var deletePlan = BuildSafeDeletePlan((object)doc, TrPrefix, OrigPrefix);
+
+            bool undoStarted = false;
+            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译-一键还原"); undoStarted = true; } } catch { }
+
+            try
+            {
+                foreach (var entry in origEntries)
+                {
+                    try
+                    {
+                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
+                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0;
+                    }
+                    catch { }
+                }
+
+                foreach (var item in deletePlan)
+                {
+                    try
+                    {
+                        if (!Convert.ToBoolean(doc.Bookmarks.Exists(item.Name))) continue;
+                        dynamic bm = doc.Bookmarks.Item(item.Name);
+                        dynamic rng = bm.Range.Duplicate;
+                        try
+                        {
+                            if (item.DeletePrecedingCr)
+                            {
+                                string raw = Convert.ToString(rng.Text) ?? "";
+                                int s = Convert.ToInt32(rng.Start);
+                                int e = Convert.ToInt32(rng.End);
+                                int trimEnd = raw.EndsWith("\r") ? (e - 1) : e;
+                                if (s > 0 && trimEnd >= s) rng.SetRange(s - 1, trimEnd);
+                            }
+                            rng.Text = "";
+                            removed++;
+                        }
+                        finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                    }
+                    catch { }
+                    SafeDeleteBookmark((object)doc, item.Name);
+                }
+
+                foreach (var entry in GetTrackedBookmarkEntries((object)doc, OrigPrefix))
+                {
+                    SafeDeleteBookmark((object)doc, entry.Key);
+                }
+            }
+            finally
+            {
+                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+                if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                if (prevScroll >= 0) { try { _app.ActiveWindow.ActivePane.VerticalPercentScrolled = prevScroll; } catch { } }
+                try { _app.ScreenUpdating = prevUpdate; } catch { }
+            }
+
+            return new Dictionary<string, object> { { "ok", true }, { "removed", removed } };
+        }
+
+        private object ExportCopy(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            string mode = GetStr(p, "mode", "target");
+            string explicitPath = GetStr(p, "targetPath", "");
+            string targetPath = explicitPath;
+
+            if (string.IsNullOrEmpty(targetPath))
+            {
+                string baseName = "translated";
+                try { baseName = Path.GetFileNameWithoutExtension(Convert.ToString(doc.Name)); } catch { }
+                using (var dlg = new SaveFileDialog())
+                {
+                    dlg.FileName = baseName + (mode == "target" ? "_译文.docx" : "_双语对照.docx");
+                    dlg.Filter = "Word Document (*.docx)|*.docx";
+                    if (dlg.ShowDialog() != DialogResult.OK)
+                        return new Dictionary<string, object> { { "ok", false } };
+                    targetPath = dlg.FileName;
+                }
+            }
+
+            string tempSrc = Path.Combine(Path.GetTempPath(), "dt_export_" + Guid.NewGuid().ToString("N") + ".docx");
+            string tempXml = Path.Combine(Path.GetTempPath(), "dt_export_" + Guid.NewGuid().ToString("N") + ".xml");
+            dynamic copyDoc = null;
+            bool prevUpdate = true;
+            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
+            try
+            {
+                string currentFull = "";
+                bool isCleanSavedLocal = false;
+                try
+                {
+                    currentFull = Convert.ToString(doc.FullName) ?? "";
+                    bool saved = Convert.ToBoolean(doc.Saved);
+                    isCleanSavedLocal = saved && !string.IsNullOrEmpty(currentFull)
+                        && !currentFull.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                        && !currentFull.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(currentFull);
+                }
+                catch { }
+
+                object miss = Type.Missing;
+                if (isCleanSavedLocal)
+                {
+                    File.Copy(currentFull, tempSrc, true);
+                    // Open invisibly (12th param Visible=false) so user focus & scroll never flicker!
+                    copyDoc = _app.Documents.Open(tempSrc, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
+                }
+                else
+                {
+                    string flatXml = "";
+                    try { flatXml = Convert.ToString(doc.WordOpenXML) ?? ""; } catch { }
+                    if (!string.IsNullOrEmpty(flatXml))
+                    {
+                        // Opening Flat-OPC XML invisibly preserves 100% of page setup, margins, headers/footers & bookmarks!
+                        File.WriteAllText(tempXml, flatXml, Encoding.UTF8);
+                        try
+                        {
+                            copyDoc = _app.Documents.Open(tempXml, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
+                        }
+                        catch
+                        {
+                            copyDoc = _app.Documents.Add(miss, false, 0, false);
+                            copyDoc.Content.InsertXML(flatXml);
+                        }
+                    }
+                    else
+                    {
+                        copyDoc = _app.Documents.Add(miss, false, 0, false);
+                        copyDoc.Content.FormattedText = doc.Content.FormattedText;
+                    }
+                }
+
+                // Disable TrackRevisions on the detached copy so deleting originals actually removes them!
+                try { copyDoc.TrackRevisions = false; } catch { }
+                bool prevShow = false;
+                try { prevShow = Convert.ToBoolean(copyDoc.Bookmarks.ShowHidden); copyDoc.Bookmarks.ShowHidden = true; } catch { }
+                try
+                {
+                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, OrigPrefix))
+                    {
+                        try { if (Convert.ToBoolean(copyDoc.Bookmarks.Exists(entry.Key))) copyDoc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0; } catch { }
+                    }
+                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, TrPrefix))
+                    {
+                        try { if (Convert.ToBoolean(copyDoc.Bookmarks.Exists(entry.Key))) copyDoc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0; } catch { }
+                    }
+
+                    if (mode == "target")
+                    {
+                        var origPlan = BuildSafeDeletePlan((object)copyDoc, OrigPrefix, TrPrefix);
+                        foreach (var item in origPlan)
+                        {
+                            try
+                            {
+                                if (!Convert.ToBoolean(copyDoc.Bookmarks.Exists(item.Name))) continue;
+                                dynamic bm = copyDoc.Bookmarks.Item(item.Name);
+                                dynamic rng = bm.Range.Duplicate;
+                                try
+                                {
+                                    if (item.DeletePrecedingCr)
+                                    {
+                                        string raw = Convert.ToString(rng.Text) ?? "";
+                                        int s = Convert.ToInt32(rng.Start);
+                                        int e = Convert.ToInt32(rng.End);
+                                        int trimEnd = raw.EndsWith("\r") ? (e - 1) : e;
+                                        if (s > 0 && trimEnd >= s) rng.SetRange(s - 1, trimEnd);
+                                    }
+                                    rng.Text = "";
+                                }
+                                finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                            }
+                            catch { }
+                            SafeDeleteBookmark((object)copyDoc, item.Name);
+                        }
+                    }
+
+                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, OrigPrefix)) { SafeDeleteBookmark((object)copyDoc, entry.Key); }
+                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, TrPrefix)) { SafeDeleteBookmark((object)copyDoc, entry.Key); }
+
+                    try { copyDoc.SaveAs2(targetPath, 16); }
+                    catch { copyDoc.SaveAs(targetPath, 16); }
+                }
+                finally
+                {
+                    try { copyDoc.Bookmarks.ShowHidden = prevShow; } catch { }
+                    try { copyDoc.Close(false); } catch { }
+                    ReleaseCom((object)copyDoc);
+                }
+            }
+            finally
+            {
+                try { _app.ScreenUpdating = prevUpdate; } catch { }
+                try { if (File.Exists(tempSrc)) File.Delete(tempSrc); } catch { }
+                try { if (File.Exists(tempXml)) File.Delete(tempXml); } catch { }
+            }
+
+            return new Dictionary<string, object> { { "ok", true }, { "path", targetPath } };
+        }
+
+        private object GetSelectionText()
+        {
+            GetActiveDocument();
+            string txt = "";
+            try { txt = CleanText(Convert.ToString(_app.Selection.Text) ?? ""); } catch { }
+            return new Dictionary<string, object> { { "text", txt } };
+        }
+
+        private object InsertAtCursor(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            string text = GetStr(p, "text").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
+            if (!string.IsNullOrEmpty(text))
+            {
+                bool undoStarted = false;
+                try { _app.UndoRecord.StartCustomRecord("插入译文"); undoStarted = true; } catch { }
+                dynamic r = null;
+                try
+                {
+                    r = _app.Selection.Range.Duplicate;
+                    r.Collapse(0); // wdCollapseEnd
+                    r.Text = text;
+                    r.Collapse(0);
+                    r.Select();
+                }
+                finally
+                {
+                    ReleaseCom((object)r);
+                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                }
+            }
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+
+        private object ReplaceSelection(Dictionary<string, object> p)
+        {
+            dynamic doc = GetActiveDocument();
+            EnsureWritableDocument(doc);
+            int selStart = 0, selEnd = 0;
+            try { selStart = Convert.ToInt32(_app.Selection.Start); selEnd = Convert.ToInt32(_app.Selection.End); } catch { }
+            if (selEnd <= selStart)
+                throw new InvalidOperationException("请先在文档中选中要替换的文本 / Please select text in the document first.");
+            string text = GetStr(p, "text").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
+            if (!string.IsNullOrEmpty(text))
+            {
+                bool undoStarted = false;
+                bool prevTrack = false;
+                try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+                try { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } catch { }
+                dynamic r = null;
+                try
+                {
+                    r = _app.Selection.Range.Duplicate;
+                    string rawSel = Convert.ToString(r.Text) ?? "";
+                    if (rawSel.EndsWith("\r") || rawSel.EndsWith("\x07"))
+                    {
+                        try { r.MoveEnd(1, -1); } catch { }
+                    }
+                    r.Text = text;
+                    r.Select();
+                }
+                finally
+                {
+                    ReleaseCom((object)r);
+                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                    if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                }
+            }
+            return new Dictionary<string, object> { { "ok", true } };
+        }
+    }
+}

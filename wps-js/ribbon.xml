@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui" onLoad="OnAddinLoad">
+  <ribbon startFromScratch="false">
+    <tabs>
+      <tab id="TabDocTranslator" label="文档翻译">
+        <group id="GrpDtMain" label="翻译">
+          <button id="BtnDtToggle" label="翻译面板" size="large" onAction="OnTogglePane" screentip="打开或关闭文档翻译侧边栏（默认微软免Key开箱即用）" />
+          <button id="BtnDtAll" label="开始全文翻译" size="large" onAction="OnTranslateAll" screentip="逐段翻译文档并将译文保格式插入原段落下方" />
+          <button id="BtnDtSel" label="翻译选中区域" size="normal" onAction="OnTranslateSelection" screentip="仅翻译当前选中的段落" />
+          <button id="BtnDtAbort" label="中止翻译" size="normal" onAction="OnAbortTranslate" screentip="立即中止正在进行的翻译任务" />
+        </group>
+        <group id="GrpDtView" label="视图与还原">
+          <button id="BtnDtViewBi" label="双语对照" size="normal" onAction="OnViewBilingual" screentip="显示原文与译文上下对照" />
+          <button id="BtnDtViewSrc" label="仅显示原文" size="normal" onAction="OnViewSource" screentip="无损隐藏译文仅看原文" />
+          <button id="BtnDtViewTgt" label="仅显示译文" size="normal" onAction="OnViewTarget" screentip="无损隐藏原文仅看译文" />
+          <button id="BtnDtExpTgt" label="导出纯译文" size="normal" onAction="OnExportTarget" screentip="非破坏性另存为干净的纯译文副本" />
+          <button id="BtnDtExpBi" label="导出双语" size="normal" onAction="OnExportBilingual" screentip="非破坏性另存为干净的双语对照副本" />
+          <button id="BtnDtRestore" label="文档还原" size="large" onAction="OnRestoreOriginal" screentip="一键清除文档内所有译文与书签，完整保留原文格式" />
+        </group>
+        <group id="GrpDtTools" label="工具与引擎">
+          <button id="BtnDtHelper" label="划词助手" size="large" onAction="OnOpenHelper" screentip="抓取当前选中文本并在侧边栏即席翻译" />
+          <button id="BtnDtSettings" label="API 引擎设置" size="large" onAction="OnOpenSettings" screentip="配置 13 种普通机翻与大模型 API（本地存储）" />
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>
