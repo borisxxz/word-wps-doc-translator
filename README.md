@@ -109,7 +109,14 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent
 WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 ```
 
+### 回写保护（主分支，尚未发版）
+
+批量翻译在写入前检查段落原文。等待期间改过的段落、过期的扫描结果和空白译文会记为失败，后续段落可继续处理。若原文已修改，请用「选区翻译」重新扫描修改后的段落。重试失败段时选择「直接替换原文」也需要确认。此检查针对文本，无法识别纯格式修改。
+
 ### 运行测试
+
+Node 测试包含模拟 WPS 段落和并发队列。双架构构建后运行 `tests/native-arch-smoke.ps1 -RequireX86`，用内存中的文档模拟 Word 回写，检查同长度编辑、过期编号、空白译文及位置变化。真实 Word 和 WPS 的表格、修订、撤销及重试确认仍需在隔离的宿主环境验收。
+
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/translator-engine.test.js tests/proxy.test.mjs

@@ -15,6 +15,8 @@ namespace DocTranslatorAddIn
 
         private readonly dynamic _app;
         private readonly Dictionary<string, dynamic> _unitRanges = new Dictionary<string, dynamic>();
+        private readonly Dictionary<string, string> _unitSources = new Dictionary<string, string>();
+        private long _scanGeneration;
         private string _scannedDocKey = "";
         private bool _externalUndoActive;
 
@@ -40,6 +42,7 @@ namespace DocTranslatorAddIn
         {
             foreach (var kv in _unitRanges) ReleaseCom((object)kv.Value);
             _unitRanges.Clear();
+            _unitSources.Clear();
             _scannedDocKey = "";
         }
 
@@ -452,7 +455,9 @@ namespace DocTranslatorAddIn
             string text = CleanText(raw);
             if (string.IsNullOrEmpty(text)) return;
 
+            id = _scanGeneration + "_" + id;
             _unitRanges[id] = rng.Duplicate;
+            _unitSources[id] = raw;
 
             list.Add(new Dictionary<string, object>
             {
@@ -526,6 +531,7 @@ namespace DocTranslatorAddIn
             dynamic doc = GetActiveDocument();
             EnsureWritableDocument(doc);
             DisposeCachedRanges();
+            _scanGeneration++;
             _scannedDocKey = GetDocKey(doc);
 
             List<Tuple<int, int, int>> trRanges;
@@ -962,8 +968,8 @@ namespace DocTranslatorAddIn
 
             // Normalize CRLF, bare CR, and LF -> vertical tab (\v) so paragraph bookmarks are never split unexpectedly
             string translatedText = GetStr(payload, "translatedText").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
-            if (string.IsNullOrEmpty(translatedText))
-                return new Dictionary<string, object> { { "ok", true } };
+            if (string.IsNullOrWhiteSpace(translatedText))
+                return new Dictionary<string, object> { { "ok", false } };
 
             string placement = GetStr(payload, "placement", "below");
             string visualStyle = GetStr(payload, "visualStyle", "inherit");
@@ -975,6 +981,9 @@ namespace DocTranslatorAddIn
 
             ParaFormatSnapshot fmt = CaptureParaFormat(origRng);
             string rawOrig = Convert.ToString(origRng.Text) ?? "";
+            string source;
+            if (!_unitSources.TryGetValue(unitId, out source) || rawOrig != source)
+                throw new InvalidOperationException("原文已修改，请重新扫描 / Source changed. Rescan document.");
             bool isCellEnd = rawOrig.EndsWith("\x07");
             int origStart = Convert.ToInt32(origRng.Start);
             int origEnd = Convert.ToInt32(origRng.End);

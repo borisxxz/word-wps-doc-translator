@@ -342,3 +342,47 @@ describe('Plugin 2: Doc Translator Core Engine & Providers', () => {
     assert.equal(httpCalls, 1);
   });
 });
+
+describe('Write-back safety', () => {
+  it('counts host refusal and exceptions as individual failures without blocking later writes', async () => {
+    const writes = [];
+    const runner = Queue.createTranslationRunner({
+      httpRequest: async () => ({ status: 200, body: JSON.stringify([{ translations: [{ text: '译文' }] }]) }),
+      applyTranslation: async unit => {
+        writes.push(unit.id);
+        if (unit.id === 'a') return { ok: false };
+        if (unit.id === 'b') throw new Error('range changed');
+        return { ok: true };
+      }
+    });
+    const result = await runner.run(['a', 'b', 'c'].map(id => ({ id, text: 'Sample paragraph', runs: [] })),
+      { profile: { type: 'microsoft-free' }, sourceLang: 'en', targetLang: 'zh-CN', smartSkip: false, concurrency: 3 });
+    assert.deepEqual(writes, ['a', 'b', 'c']);
+    assert.deepEqual(result.failedUnits.map(f => f.unit.id), ['a', 'b']);
+    assert.deepEqual([result.done, result.failed, result.translated], [3, 2, 1]);
+  });
+
+  it('WPS protects edited text, empty translations and old scan IDs while allowing moved ranges', () => {
+    const vm = require('node:vm');
+    const fs = require('node:fs');
+    const range = { Text: 'Original', StoryType: 1, Start: 0, End: 8, get Duplicate() { return this; }, SetRange() {} };
+    const app = { ActiveDocument: { Name: 'Fixture', Bookmarks: { Count: 0 } },
+      Selection: { Paragraphs: { Count: 1, Item: () => ({ Range: range }) } } };
+    const sandbox = { Application: app };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../wps-js/wps-translate-adapter.js'), 'utf8'), sandbox);
+    const invoke = sandbox.WpsTranslateHost.invoke;
+    const scan = () => invoke('doc.scanUnits', { selectionOnly: true, includeRuns: false }).units[0].id;
+    const write = (unitId, translatedText) => invoke('doc.applyTranslation', { unitId, payload: { placement: 'replace', translatedText } });
+    const id = scan();
+    range.Text = 'Revised!';
+    assert.throws(() => write(id, 'New'), /changed/);
+    assert.equal(range.Text, 'Revised!');
+    const next = scan();
+    assert.equal(write(id, 'Old').ok, false);
+    assert.equal(write(next, ' \r\n').ok, false);
+    assert.equal(range.Text, 'Revised!');
+    range.Start = 10; range.End = 18;
+    assert.equal(write(next, 'New').ok, true);
+    assert.equal(range.Text, 'New');
+  });
+});

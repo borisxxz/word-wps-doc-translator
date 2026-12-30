@@ -2620,7 +2620,7 @@ namespace DocTranslatorAddIn
                 string srcLang = SelectedLangCode(_cboSrcLang, true);
                 string tgtLang = SelectedLangCode(_cboTgtLang, false);
                 string placement = _cboPlacement.SelectedIndex == 1 ? "above" : (_cboPlacement.SelectedIndex == 2 ? "replace" : "below");
-                if (placement == "replace" && retryUnits == null)
+                if (placement == "replace")
                 {
                     string warn = _isZh
                         ? "当前插入位置为「直接替换原文」，将覆盖原段落且无法一键还原（仍支持 Ctrl+Z 撤销）。是否继续？"
@@ -2858,7 +2858,7 @@ namespace DocTranslatorAddIn
                             {
                                 await MarshalToUiAsync(() =>
                                 {
-                                    _adapter.HandleSyncRpc("doc.applyTranslation", new Dictionary<string, object>
+                                    var result = _adapter.HandleSyncRpc("doc.applyTranslation", new Dictionary<string, object>
                                     {
                                         { "unitId", u["id"] },
                                         { "payload", new Dictionary<string, object>
@@ -2868,7 +2868,9 @@ namespace DocTranslatorAddIn
                                                 { "translationColor", _translationHexColor }, { "highlightColor", hlColor }, { "stripNumbering", stripNum }
                                             }
                                         }
-                                    });
+                                    }) as Dictionary<string, object>;
+                                    if (result == null || !result.ContainsKey("ok") || !object.Equals(result["ok"], true))
+                                        throw new InvalidOperationException("未写入译文，请检查原文并重新扫描 / Write failed. Rescan document.");
                                 }, ct).ConfigureAwait(false);
 
                                 Interlocked.Increment(ref translated); Interlocked.Increment(ref done); refreshProg();

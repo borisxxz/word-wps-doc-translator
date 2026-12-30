@@ -98,8 +98,10 @@
 
       var writeChain = Promise.resolve();
       function enqueueWrite(fn) {
-        writeChain = writeChain.then(fn);
-        return writeChain;
+        var current = writeChain.then(fn);
+        // Report a failed write to its worker without poisoning subsequent writes.
+        writeChain = current.catch(function () {});
+        return current;
       }
 
       var cursor = 0;
@@ -235,7 +237,10 @@
                 translationColor: config.translationColor || '#1D4ED8',
                 highlightColor: config.highlightColor || 'yellow',
                 stripNumbering: config.stripNumbering !== false
-              })).then(function () {
+              })).then(function (result) {
+                if (result && result.ok === false) {
+                  throw new Error(result.error || '未写入译文，请检查原文并重新扫描 / Write failed. Rescan document.');
+                }
                 if (fromCache) stats.cached++;
                 stats.translated++;
                 stats.done++;

@@ -602,7 +602,11 @@
     var profile = JSON.parse(JSON.stringify(profileRef));
 
     var placement = $('selPlacement').value;
-    if (placement === 'replace' && !retryUnits && typeof window.confirm === 'function') {
+    if (placement === 'replace') {
+      if (typeof window.confirm !== 'function') {
+        setStatus(isZh ? '无法确认替换，已停止翻译。' : 'Cannot confirm replacement. Translation stopped.', 'err');
+        return;
+      }
       if (!window.confirm(isZh ? '当前插入位置为「直接替换原文」，将覆盖原段落且无法一键还原。是否继续？' : 'Placement is Replace Original. Continue?')) return;
     }
 

@@ -4,6 +4,7 @@
   var ORIG_PREFIX = '_DT_ORIG_';
   var TR_PREFIX = '_DT_TR_';
   var unitMap = Object.create(null);
+  var scanGeneration = 0;
   var scannedDocKey = '';
   var explicitUndoDepth = 0;
 
@@ -453,6 +454,7 @@
 
     if (method === 'doc.scanUnits') {
       unitMap = Object.create(null);
+      scanGeneration++;
       scannedDocKey = getDocKey(doc);
       var trList = getBookmarks(doc, TR_PREFIX).map(function (b) {
         return { id: String(b.Name).slice(TR_PREFIX.length), st: Number(b.Range.StoryType), s: Number(b.Range.Start), e: Number(b.Range.End) };
@@ -476,9 +478,11 @@
       var incRuns = params.includeRuns !== false;
       function pushUnit(id, storyType, label, rng) {
         if (isTr(rng)) return;
-        var text = cleanText(rng.Text);
+        var raw = String(rng.Text || '');
+        var text = cleanText(raw);
         if (!text) return;
-        unitMap[id] = rng.Duplicate;
+        id = scanGeneration + '_' + id;
+        unitMap[id] = { range: rng.Duplicate, source: raw };
         units.push({
           id: id, storyType: storyType, locationLabel: label, text: text,
           alreadyTranslated: isDone(rng),
@@ -566,7 +570,7 @@
 
     if (method === 'doc.selectUnit') {
       ensureSameDoc(doc);
-      var targetRng = unitMap[params.unitId];
+      var targetRng = unitMap[params.unitId] && unitMap[params.unitId].range;
       if (!targetRng) return { ok: false };
       try {
         var st = Number(targetRng.StoryType);
@@ -584,14 +588,18 @@
     if (method === 'doc.applyTranslation') {
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
-      var origRng = unitMap[params.unitId];
+      var unit = unitMap[params.unitId];
       var pl = params.payload || {};
-      if (!origRng || !pl.translatedText) return { ok: false };
+      if (!unit || !String(pl.translatedText || '').trim()) return { ok: false };
+      var origRng = unit.range;
+      var raw = String(origRng.Text || '');
+      if (raw !== unit.source) {
+        throw new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
+      }
 
       return withDocBatch(app, doc, '写入段落译文', function () {
         var text = sanitizeParagraphText(pl.translatedText);
         var fmt = captureFmt(origRng);
-        var raw = String(origRng.Text || '');
         var isCellEnd = raw.length > 0 && raw.charCodeAt(raw.length - 1) === 7;
         var origStart = Number(origRng.Start);
         var origEnd = Number(origRng.End);

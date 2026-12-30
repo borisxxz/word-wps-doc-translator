@@ -23,6 +23,7 @@ public static class ArchSmoke
     {
         try
         {
+            WriteBackSmoke.Run();
             string arch = IntPtr.Size == 8 ? "x64" : "x86";
             var req = new Dictionary<string, object>
             {
@@ -62,7 +63,7 @@ public static class ArchSmoke
             continue
         }
         $exe = Join-Path $tmp "smoke_$($a.Name).exe"
-        & $a.Csc /nologo /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'DocTranslatorAddIn.dll')" $csPath
+        & $a.Csc /nologo /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'DocTranslatorAddIn.dll')" $csPath (Join-Path $PSScriptRoot "WriteBackSmoke.cs")
         if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
