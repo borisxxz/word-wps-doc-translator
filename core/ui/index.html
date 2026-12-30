@@ -10,6 +10,9 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="brand">
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 6h13M9 3v3m4 0C12 12 8 16 3 18m2-9c1 3 3 5 6 7M13 23l5-13 5 13m-8-4h6" />
+        </svg>
         <span data-i18n="appTitle">文档翻译</span>
         <span class="badge" id="hostBadge">WPS</span>
       </div>
@@ -17,15 +20,15 @@
     </header>
 
     <nav class="tabs" role="tablist">
-      <button class="tab-btn active" role="tab" data-tab="translate" data-i18n="tabTranslate">文档翻译</button>
-      <button class="tab-btn" role="tab" data-tab="helper" data-i18n="tabHelper">划词助手</button>
-      <button class="tab-btn" role="tab" data-tab="engines" data-i18n="tabEngines">引擎配置</button>
-      <button class="tab-btn" role="tab" data-tab="glossary" data-i18n="tabGlossary">术语提示</button>
+      <button class="tab-btn active" role="tab" id="tab-translate" aria-controls="pane-translate" aria-selected="true" tabindex="0" data-tab="translate" data-i18n="tabTranslate">文档翻译</button>
+      <button class="tab-btn" role="tab" id="tab-helper" aria-controls="pane-helper" aria-selected="false" tabindex="-1" data-tab="helper" data-i18n="tabHelper">划词助手</button>
+      <button class="tab-btn" role="tab" id="tab-engines" aria-controls="pane-engines" aria-selected="false" tabindex="-1" data-tab="engines" data-i18n="tabEngines">引擎配置</button>
+      <button class="tab-btn" role="tab" id="tab-glossary" aria-controls="pane-glossary" aria-selected="false" tabindex="-1" data-tab="glossary" data-i18n="tabGlossary">术语提示</button>
     </nav>
 
     <main class="panel-scroll">
       <!-- TAB 1: DOCUMENT TRANSLATE (Golden Above-the-Fold Layout) -->
-      <section class="tab-pane active" id="pane-translate">
+      <section class="tab-pane active" id="pane-translate" role="tabpanel" aria-labelledby="tab-translate">
         <!-- Card 1: Engine, Language, Primary CTAs, Live Progress -->
         <div class="card">
           <div class="card-hdr">
@@ -37,12 +40,12 @@
           </div>
 
           <select id="selActiveProfile" aria-label="Active Engine"></select>
-          <div class="warn-banner" id="keyWarnBox" style="display:none;"></div>
+          <div class="warn-banner" id="keyWarnBox" role="alert" style="display:none;"></div>
 
           <div class="lang-row">
-            <select id="selSrcLang" aria-label="Source Language"></select>
+            <div class="field"><label for="selSrcLang" data-i18n="sourceLabel">原文语言</label><select id="selSrcLang"></select></div>
             <button class="btn btn-sm" id="btnSwapLang" title="互换源语言与目标语言">⇄</button>
-            <select id="selTgtLang" aria-label="Target Language"></select>
+            <div class="field"><label for="selTgtLang" data-i18n="targetLabel">译文语言</label><select id="selTgtLang"></select></div>
           </div>
 
           <div class="grid-2">
@@ -51,7 +54,7 @@
           </div>
 
           <div class="progress-wrap" id="progressWrap" style="display:none;">
-            <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+            <div class="progress-bar" role="progressbar" aria-valuenow="0" aria-labelledby="btnTranslateAll btnTranslateSel"><div class="progress-fill" id="progressFill"></div></div>
             <div class="progress-meta">
               <span id="progressPct">0%</span>
               <span id="progressStats">0 / 0</span>
@@ -64,15 +67,19 @@
           </div>
         </div>
 
-        <!-- Card 2 (IMMEDIATELY ABOVE THE FOLD!): View Switch · Export · Restore -->
+        <!-- Separate view, export and destructive actions. -->
         <div class="card">
-          <div class="card-title" data-i18n="viewTitle">视图切换 · 导出 · 一键还原</div>
+          <div class="card-title" data-i18n="viewTitle">文档视图</div>
           <div class="grid-3">
             <button class="btn btn-sm btn-active" id="btnViewBilingual" data-i18n="btnViewBilingual">双语对照</button>
             <button class="btn btn-sm" id="btnViewSource" data-i18n="btnViewSource">仅看原文</button>
             <button class="btn btn-sm" id="btnViewTarget" data-i18n="btnViewTarget">仅看译文</button>
+          </div>
+          <div class="grid-2 export-actions">
             <button class="btn btn-sm" id="btnExportTarget" data-i18n="btnExportTarget">导出纯译文</button>
             <button class="btn btn-sm" id="btnExportBilingual" data-i18n="btnExportBilingual">导出双语</button>
+          </div>
+          <div class="restore-action">
             <button class="btn btn-danger btn-sm" id="btnRestore" data-i18n="btnRestore">一键还原</button>
           </div>
         </div>
@@ -81,13 +88,13 @@
         <details class="card fold-card" id="foldAdvanced">
           <summary>
             <span class="card-title" data-i18n="advDrawerTitle">排版 · 范围 · 高级设置</span>
-            <span class="chev">▾</span>
+            <span class="chev" aria-hidden="true">▾</span>
+            <span class="adv-summary-line" id="advSummaryLine"></span>
           </summary>
-          <div class="adv-summary-line" id="advSummaryLine"></div>
           <div class="adv-body">
             <div class="grid-2">
               <div class="field">
-                <label data-i18n="placement">插入位置</label>
+                <label for="selPlacement" data-i18n="placement">插入位置</label>
                 <select id="selPlacement">
                   <option value="below">原段正下方（双语）</option>
                   <option value="above">原段上方</option>
@@ -95,7 +102,7 @@
                 </select>
               </div>
               <div class="field">
-                <label data-i18n="visualStyle">译文视觉区分</label>
+                <label for="selVisualStyle" data-i18n="visualStyle">译文视觉区分</label>
                 <select id="selVisualStyle">
                   <option value="inherit">完全沿用原格式</option>
                   <option value="color">沿用格式 + 换色</option>
@@ -120,11 +127,11 @@
 
             <div class="grid-2">
               <div class="field">
-                <label data-i18n="concurrency">并发数</label>
+                <label for="inpConcurrency" data-i18n="concurrency">并发数</label>
                 <input type="number" id="inpConcurrency" min="1" max="8" value="3" />
               </div>
               <div class="field">
-                <label id="lblContextWin" data-i18n="contextWin">上文滑窗</label>
+                <label for="inpContextWin" id="lblContextWin" data-i18n="contextWin">上文滑窗</label>
                 <input type="number" id="inpContextWin" min="0" max="3" value="1" />
               </div>
             </div>
@@ -145,7 +152,7 @@
       </section>
 
       <!-- TAB 2: QUICK SELECTION HELPER -->
-      <section class="tab-pane" id="pane-helper">
+      <section class="tab-pane" id="pane-helper" role="tabpanel" aria-labelledby="tab-helper">
         <div class="card">
           <div class="helper-strip" id="helperStrip"></div>
           <div class="row">
@@ -173,7 +180,7 @@
       </section>
 
       <!-- TAB 3: ENGINES CONFIG (My Custom Engines ABOVE THE FOLD + Vendor Templates below) -->
-      <section class="tab-pane" id="pane-engines">
+      <section class="tab-pane" id="pane-engines" role="tabpanel" aria-labelledby="tab-engines">
         <div class="card">
           <div class="card-hdr">
             <span class="card-title" data-i18n="engineTitle">我的引擎配置（支持多个自定义命名）</span>
@@ -189,17 +196,17 @@
           <div class="provider-hint" id="providerHintBox"></div>
 
           <div class="field">
-            <label data-i18n="profileName">引擎名称（支持自由起名）</label>
+            <label for="cfgName" data-i18n="profileName">引擎名称（支持自由起名）</label>
             <input type="text" id="cfgName" placeholder="如：公司内网大模型 / 论文专用 Claude / 备用 DeepSeek" />
           </div>
 
           <div class="field">
-            <label data-i18n="providerType">接口协议类型</label>
+            <label for="cfgType" data-i18n="providerType">接口协议类型</label>
             <select id="cfgType"></select>
           </div>
 
           <div class="field" id="rowDeeplTier" style="display:none;">
-            <label data-i18n="deeplTier">DeepL 套餐类型</label>
+            <label for="cfgDeeplTier" data-i18n="deeplTier">DeepL 套餐类型</label>
             <select id="cfgDeeplTier">
               <option value="free">DeepL API Free (免费版 :fx)</option>
               <option value="pro">DeepL API Pro (付费版)</option>
@@ -207,12 +214,12 @@
           </div>
 
           <div class="field" id="rowAppId">
-            <label id="lblCfgAppId" data-i18n="appId">AppId / SecretId / AppKey</label>
+            <label for="cfgAppId" id="lblCfgAppId" data-i18n="appId">AppId / SecretId / AppKey</label>
             <input type="text" id="cfgAppId" class="mono" />
           </div>
 
           <div class="field" id="rowApiKey">
-            <label id="lblCfgApiKey" data-i18n="apiKey">API Key / SecretKey</label>
+            <label for="cfgApiKey" id="lblCfgApiKey" data-i18n="apiKey">API Key / SecretKey</label>
             <div class="row">
               <input type="password" id="cfgApiKey" class="mono" style="flex:1;" />
               <button class="btn btn-sm" id="btnToggleKeyVis" type="button">显示</button>
@@ -221,11 +228,11 @@
 
           <div class="grid-2">
             <div class="field" id="rowModel">
-              <label id="lblCfgModel" data-i18n="modelName">模型名称</label>
+              <label for="cfgModel" id="lblCfgModel" data-i18n="modelName">模型名称</label>
               <input type="text" id="cfgModel" class="mono" />
             </div>
             <div class="field" id="rowRegion">
-              <label id="lblCfgRegion" data-i18n="region">区域 / 版本</label>
+              <label for="cfgRegion" id="lblCfgRegion" data-i18n="region">区域 / 版本</label>
               <input type="text" id="cfgRegion" class="mono" placeholder="eastasia / ap-beijing" />
             </div>
           </div>
@@ -234,26 +241,26 @@
             <summary id="sumEndpointAdv" data-i18n="sumEndpointAdv">高级接口地址 / 请求头 / 本地代理</summary>
             <div class="adv-inner-body">
               <div class="field">
-                <label id="lblCfgBaseUrl" data-i18n="baseUrl">接口地址 (Base URL)</label>
+                <label for="cfgBaseUrl" id="lblCfgBaseUrl" data-i18n="baseUrl">接口地址 (Base URL)</label>
                 <input type="text" id="cfgBaseUrl" class="mono" />
               </div>
 
               <div class="field" id="rowCustomHttp" style="display:none;">
-                <label data-i18n="customBody">请求体模板 ({{text}} {{source}} {{target}})</label>
+                <label for="cfgBodyTpl" data-i18n="customBody">请求体模板 ({{text}} {{source}} {{target}})</label>
                 <textarea id="cfgBodyTpl" class="mono" rows="3">{"text":"{{text}}","source":"{{source}}","target":"{{target}}"}</textarea>
-                <label data-i18n="customRespPath">响应译文 JSON 路径</label>
+                <label for="cfgRespPath" data-i18n="customRespPath">响应译文 JSON 路径</label>
                 <input type="text" id="cfgRespPath" class="mono" placeholder="data.translations[0].text" />
               </div>
 
               <div class="field">
-                <label data-i18n="extraHeaders">附加请求头 (JSON，可选)</label>
+                <label for="cfgExtraHeaders" data-i18n="extraHeaders">附加请求头 (JSON，可选)</label>
                 <input type="text" id="cfgExtraHeaders" class="mono" placeholder='{"X-Custom":"value"}' />
               </div>
 
               <div class="field" id="rowCorsProxy">
-                <label data-i18n="corsProxy">本地代理地址（仅 WPS JSAPI 跨域时选填）</label>
+                <label for="cfgCorsProxy" data-i18n="corsProxy">本地代理地址（仅 WPS JSAPI 跨域时选填）</label>
                 <input type="text" id="cfgCorsProxy" class="mono" placeholder="http://127.0.0.1:18923/proxy" />
-                <label data-i18n="proxyToken">本地代理令牌 X-Proxy-Token（可选）</label>
+                <label for="cfgProxyToken" data-i18n="proxyToken">本地代理令牌 X-Proxy-Token（可选）</label>
                 <input type="password" id="cfgProxyToken" class="mono" placeholder="DT_PROXY_TOKEN" />
               </div>
             </div>
@@ -263,7 +270,7 @@
             <button class="btn btn-sm" id="btnTestApi" data-i18n="btnTestApi">测试连接</button>
             <button class="btn btn-primary btn-sm" id="btnSaveConfig" data-i18n="btnSaveConfig">保存并设为当前引擎</button>
           </div>
-          <div id="testResultBox" class="test-res"></div>
+          <div id="testResultBox" role="status" class="test-res"></div>
         </div>
 
         <div class="card">
@@ -277,32 +284,31 @@
       </section>
 
       <!-- TAB 4: GLOSSARY & SYSTEM PROMPT -->
-      <section class="tab-pane" id="pane-glossary">
+      <section class="tab-pane" id="pane-glossary" role="tabpanel" aria-labelledby="tab-glossary">
         <div class="card">
           <div class="card-hdr">
-            <span class="card-title" data-i18n="promptTitle">自定义系统提示词（仅大模型生效）</span>
+            <span class="card-title" id="promptTitle" data-i18n="promptTitle">自定义系统提示词（仅大模型生效）</span>
             <button class="btn-link" id="btnResetPrompt" data-i18n="btnReset">恢复默认</button>
           </div>
           <div class="mini-label" data-i18n="promptHint">留空则使用内置专业文档翻译提示词（自动保持语气、不输出多余解释）。</div>
-          <textarea id="cfgCustomPrompt" rows="5"></textarea>
+          <textarea id="cfgCustomPrompt" aria-labelledby="promptTitle" rows="5"></textarea>
         </div>
 
         <div class="card">
           <div class="card-hdr">
-            <span class="card-title" data-i18n="glossaryTitle">专业术语表（机翻 + 大模型全引擎生效）</span>
+            <span class="card-title" id="glossaryTitle" data-i18n="glossaryTitle">专业术语表（机翻 + 大模型全引擎生效）</span>
             <button class="btn btn-sm" id="btnImportGlossary" data-i18n="btnImportGlossary">导入 CSV</button>
             <input type="file" id="fileGlossary" accept=".csv,.tsv,.txt" style="display:none;" />
           </div>
           <div class="mini-label" data-i18n="glossaryHint">每行一条「原文 => 译文」或 CSV 逗号分隔；自动词边界保护（AI 不会误改 said）。</div>
-          <textarea id="cfgGlossary" class="mono" rows="8" placeholder="Large Language Model => 大语言模型&#10;Force Majeure => 不可抗力"></textarea>
+          <textarea id="cfgGlossary" aria-labelledby="glossaryTitle" class="mono" rows="8" placeholder="Large Language Model => 大语言模型&#10;Force Majeure => 不可抗力"></textarea>
           <button class="btn btn-primary btn-sm" id="btnSaveGlossary" data-i18n="btnSaveGlossary">保存提示词与术语表</button>
         </div>
       </section>
     </main>
 
     <footer class="statusbar">
-      <span id="statusText" data-i18n="statusReadyBar">就绪 · 微软免Key开箱即用</span>
-      <span id="statusExtra">v1.1</span>
+      <span id="statusText" role="status" aria-live="polite">就绪 · 微软免Key开箱即用</span>
     </footer>
   </div>
 

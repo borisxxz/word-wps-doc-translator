@@ -110,11 +110,15 @@
 
   function switchTab(tabName) {
     document.querySelectorAll('.tab-btn').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute('data-tab') === tabName);
+      var selected = b.getAttribute('data-tab') === tabName;
+      b.classList.toggle('active', selected);
+      b.setAttribute('aria-selected', String(selected));
+      b.tabIndex = selected ? 0 : -1;
     });
     document.querySelectorAll('.tab-pane').forEach(function (p) {
       p.classList.toggle('active', p.id === 'pane-' + tabName);
     });
+    document.querySelector('.panel-scroll').scrollTop = 0;
     if (tabName === 'helper') refreshHelperStrip();
   }
 
@@ -522,6 +526,9 @@
     $('btnViewBilingual').classList.toggle('btn-active', mode === 'bilingual');
     $('btnViewSource').classList.toggle('btn-active', mode === 'source');
     $('btnViewTarget').classList.toggle('btn-active', mode === 'target');
+    ['btnViewBilingual', 'btnViewSource', 'btnViewTarget'].forEach(function (id) {
+      $(id).setAttribute('aria-pressed', String($(id).classList.contains('btn-active')));
+    });
   }
 
   function applyI18n() {
@@ -531,6 +538,11 @@
       var tr = i18n.t(k);
       if (tr && tr !== k) el.textContent = tr;
     });
+    document.documentElement.lang = i18n.getLang();
+    $('txtHelperSrc').setAttribute('aria-label', isZh ? '原文' : 'Source text');
+    $('txtHelperDst').setAttribute('aria-label', isZh ? '译文' : 'Translation');
+    $('inpTransColor').setAttribute('aria-label', isZh ? '译文颜色' : 'Translation color');
+    $('selHlColor').setAttribute('aria-label', isZh ? '高亮颜色' : 'Highlight color');
     $('btnLangToggle').textContent = isZh ? 'EN' : '中文';
     $('hostBadge').textContent = bridge.hostType === 'win-com' ? 'Win COM' : (bridge.hostType === 'wps-js' ? 'WPS JSAPI' : 'Demo');
     $('cfgCustomPrompt').placeholder = i18n.t('customPromptPlaceholder');
@@ -616,6 +628,7 @@
 
     $('progressWrap').style.display = 'flex';
     $('progressFill').style.width = '0%';
+    $('progressFill').parentNode.setAttribute('aria-valuenow', '0');
     $('progressPct').textContent = '0%';
     $('failedLogBox').style.display = 'none';
     $('failedLogBox').innerHTML = '';
@@ -679,6 +692,7 @@
             var eta = (st.done > 0 && st.done < st.total && spd > 0.01) ? (' · ETA ' + Math.ceil((st.total - st.done) / spd) + 's') : '';
             var ch = st.cacheHits ? (' · ⚡' + st.cacheHits) : '';
             $('progressFill').style.width = pct + '%';
+            $('progressFill').parentNode.setAttribute('aria-valuenow', String(pct));
             $('progressPct').textContent = pct + '%';
             $('progressStats').textContent = st.done + '/' + st.total + ' (✓' + st.translated + ' ↷' + st.skipped + ' ✕' + st.failed + ch + ') · ' + spd.toFixed(1) + '/s' + eta;
           }
@@ -754,6 +768,19 @@
 
     document.querySelectorAll('.tab-btn').forEach(function (btn) {
       btn.onclick = function () { switchTab(btn.getAttribute('data-tab')); };
+      btn.onkeydown = function (event) {
+        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        var tabs = document.querySelectorAll('.tab-btn');
+        var index = Array.prototype.indexOf.call(tabs, btn);
+        if (event.key === 'ArrowLeft') index = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'ArrowRight') index = (index + 1) % tabs.length;
+        else if (event.key === 'Home') index = 0;
+        else if (event.key === 'End') index = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        switchTab(tabs[index].getAttribute('data-tab'));
+        tabs[index].focus();
+      };
     });
 
     $('btnLangToggle').onclick = function () {
@@ -766,6 +793,7 @@
       state.editingProfileId = state.activeProfileId;
       renderProfileSelects();
       switchTab('engines');
+      $('selEditProfile').focus();
     };
 
     $('selActiveProfile').onchange = function () {
@@ -1049,5 +1077,6 @@
   }
 
   bindEvents();
+  highlightViewBtn(state.currentView);
   loadConfig();
 })();

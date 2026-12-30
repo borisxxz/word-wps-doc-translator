@@ -140,22 +140,43 @@ namespace DocTranslatorAddIn
         private readonly Pen _penBorder;
         private readonly Pen _penWarnBorder;
 
-        // Theme palette (WCAG AA compliant)
-        private static readonly Color ColBg = Color.FromArgb(243, 246, 250);
-        private static readonly Color ColCard = Color.White;
-        private static readonly Color ColBorder = Color.FromArgb(221, 228, 238);
-        private static readonly Color ColText = Color.FromArgb(15, 23, 42);
-        private static readonly Color ColMuted = Color.FromArgb(71, 85, 105);
-        private static readonly Color ColTeal = Color.FromArgb(15, 118, 110);
-        private static readonly Color ColBlue = Color.FromArgb(37, 99, 235);
-        private static readonly Color ColPurple = Color.FromArgb(109, 40, 217);
-        private static readonly Color ColDanger = Color.FromArgb(220, 38, 38);
-        private static readonly Color ColDangerBg = Color.FromArgb(254, 242, 242);
-        private static readonly Color ColDangerBorder = Color.FromArgb(252, 165, 165);
-        private static readonly Color ColMtBg = Color.FromArgb(239, 246, 255);
-        private static readonly Color ColMtBorder = Color.FromArgb(191, 219, 254);
-        private static readonly Color ColLlmBg = Color.FromArgb(245, 243, 255);
-        private static readonly Color ColLlmBorder = Color.FromArgb(221, 214, 254);
+        // Snapshot the Windows app theme on load. Use window luminance in high contrast.
+        private static bool UseDarkTheme()
+        {
+            if (SystemInformation.HighContrast) return SystemColors.Window.GetBrightness() < 0.5f;
+            try
+            {
+                return Convert.ToInt32(Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1) ?? 1) == 0;
+            }
+            catch { return false; }
+        }
+
+        private static readonly bool Dark = UseDarkTheme();
+        private static Color Tone(string light, string dark)
+        {
+            return ColorTranslator.FromHtml(Dark ? dark : light);
+        }
+
+        private static readonly Color ColBg = Tone("#edf4f3", "#101c23");
+        private static readonly Color ColCard = Tone("#ffffff", "#1a2a32");
+        private static readonly Color ColBorder = Tone("#cad9d6", "#536974");
+        private static readonly Color ColText = Tone("#0f172a", "#f1faf9");
+        private static readonly Color ColMuted = Tone("#475569", "#bfd0d7");
+        private static readonly Color ColTeal = Tone("#0f766e", "#78e8cd");
+        private static readonly Color ColBlue = Tone("#144a70", "#9bd5ff");
+        private static readonly Color ColPurple = Tone("#6d28d9", "#dfceff");
+        private static readonly Color ColDanger = Tone("#b91c1c", "#ffb4b4");
+        private static readonly Color ColDangerBg = Tone("#fef2f2", "#48232c");
+        private static readonly Color ColDangerBorder = Tone("#fca5a5", "#a96775");
+        private static readonly Color ColMtBg = Tone("#eff6ff", "#203e57");
+        private static readonly Color ColMtBorder = Tone("#bfdbfe", "#4b7392");
+        private static readonly Color ColLlmBg = Tone("#f5f3ff", "#382e50");
+        private static readonly Color ColLlmBorder = Tone("#ddd6fe", "#7c67a3");
+        private static readonly Color ColSoft = Tone("#ecfdf5", "#16443f");
+        private static readonly Color ColBrand = Color.FromArgb(16, 75, 72);
+        private static readonly Color ColAction = Color.FromArgb(11, 112, 103);
 
         private static readonly string[,] LangDefs = {
             {"auto",  "自动检测", "Auto Detect"},
@@ -319,6 +340,7 @@ namespace DocTranslatorAddIn
 
             InitDefaultProfiles();
             BuildUI();
+            ApplyFieldColors(this);
             BindProfileCombos();
             UpdateAdvSummary();
             UpdateToolTips();
@@ -548,19 +570,19 @@ namespace DocTranslatorAddIn
             b.FlatAppearance.BorderSize = 1;
             if (style == "primary")
             {
-                b.BackColor = ColTeal;
+                b.BackColor = ColAction;
                 b.ForeColor = Color.White;
                 b.Font = _fontBold;
-                b.FlatAppearance.BorderColor = ColTeal;
+                b.FlatAppearance.BorderColor = ColAction;
                 b.FlatAppearance.MouseOverBackColor = Color.FromArgb(17, 94, 89);
             }
             else if (style == "accent")
             {
-                b.BackColor = ColBlue;
-                b.ForeColor = Color.White;
+                b.BackColor = ColSoft;
+                b.ForeColor = ColTeal;
                 b.Font = _fontBold;
-                b.FlatAppearance.BorderColor = ColBlue;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
+                b.FlatAppearance.BorderColor = ColTeal;
+                b.FlatAppearance.MouseOverBackColor = ColMtBg;
             }
             else if (style == "danger")
             {
@@ -568,15 +590,15 @@ namespace DocTranslatorAddIn
                 b.ForeColor = ColDanger;
                 b.Font = _fontBase;
                 b.FlatAppearance.BorderColor = ColDangerBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
+                b.FlatAppearance.MouseOverBackColor = Tone("#fee2e2", "#642c3b");
             }
             else if (style == "mt-chip")
             {
                 b.BackColor = ColMtBg;
-                b.ForeColor = Color.FromArgb(29, 78, 216);
+                b.ForeColor = ColBlue;
                 b.Font = _fontSmall;
                 b.FlatAppearance.BorderColor = ColMtBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+                b.FlatAppearance.MouseOverBackColor = ColCard;
             }
             else if (style == "llm-chip")
             {
@@ -584,11 +606,11 @@ namespace DocTranslatorAddIn
                 b.ForeColor = ColPurple;
                 b.Font = _fontSmall;
                 b.FlatAppearance.BorderColor = ColLlmBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(237, 233, 254);
+                b.FlatAppearance.MouseOverBackColor = ColCard;
             }
             else if (style == "toggle")
             {
-                b.BackColor = Color.FromArgb(248, 250, 252);
+                b.BackColor = ColBg;
                 b.ForeColor = ColText;
                 b.Font = _fontSmallBold;
                 b.FlatAppearance.BorderColor = ColBorder;
@@ -605,11 +627,11 @@ namespace DocTranslatorAddIn
             }
             else
             {
-                b.BackColor = Color.White;
+                b.BackColor = ColCard;
                 b.ForeColor = ColText;
                 b.Font = _fontBase;
                 b.FlatAppearance.BorderColor = ColBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+                b.FlatAppearance.MouseOverBackColor = ColSoft;
             }
             return b;
         }
@@ -708,15 +730,28 @@ namespace DocTranslatorAddIn
             return page;
         }
 
+        private static void ApplyFieldColors(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                if (child is TextBox || child is ComboBox || child is NumericUpDown)
+                {
+                    child.BackColor = ColCard;
+                    child.ForeColor = ColText;
+                }
+                else if (child.HasChildren) ApplyFieldColors(child);
+            }
+        }
+
         private void BuildUI()
         {
-            int hdrH = Math.Max(S(42), _lineH + S(18));
+            int hdrH = Math.Max(S(50), _lineH + S(18));
             var topBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 Height = hdrH,
                 ColumnCount = 2,
-                BackColor = Color.White,
+                BackColor = ColBrand,
                 Padding = SP(12, 6, 12, 6)
             };
             topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -727,7 +762,7 @@ namespace DocTranslatorAddIn
                 Text = "文档翻译",
                 AutoSize = true,
                 Font = _fontTitle,
-                ForeColor = ColText,
+                ForeColor = Color.White,
                 UseMnemonic = false,
                 Anchor = AnchorStyles.Left,
                 Margin = SP(0, 2, 0, 2)
@@ -736,10 +771,10 @@ namespace DocTranslatorAddIn
             {
                 Text = "EN",
                 Width = S(50),
-                Height = Math.Max(S(26), _lineH + S(6)),
+                Height = Math.Max(S(32), _lineH + S(6)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White,
-                ForeColor = ColMuted,
+                BackColor = ColBrand,
+                ForeColor = Color.White,
                 Font = _fontSmallBold,
                 UseMnemonic = false,
                 Cursor = Cursors.Hand,
@@ -747,20 +782,21 @@ namespace DocTranslatorAddIn
                 Margin = Padding.Empty,
                 AccessibleName = "Toggle Language"
             };
-            _btnLang.FlatAppearance.BorderColor = ColBorder;
+            _btnLang.FlatAppearance.BorderColor = Color.FromArgb(140, 182, 177);
+            _btnLang.FlatAppearance.MouseOverBackColor = ColAction;
             _btnLang.Click += (s, e) => { _isZh = !_isZh; ApplyLanguage(true); };
             topBar.Controls.Add(_lblTitle, 0, 0);
             topBar.Controls.Add(_btnLang, 1, 0);
 
             string[] navLabels = { "文档翻译", "划词助手", "引擎配置", "术语提示" };
-            int navH = Math.Max(S(36), _lineH + S(14));
+            int navH = Math.Max(S(42), _lineH + S(14));
             var navBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 Height = navH,
                 ColumnCount = navLabels.Length,
                 RowCount = 2,
-                BackColor = Color.White,
+                BackColor = ColCard,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
@@ -777,7 +813,7 @@ namespace DocTranslatorAddIn
                     Text = navLabels[i],
                     Dock = DockStyle.Fill,
                     FlatStyle = FlatStyle.Flat,
-                    BackColor = Color.White,
+                    BackColor = ColCard,
                     ForeColor = ColMuted,
                     Font = _fontBase,
                     Cursor = Cursors.Hand,
@@ -786,8 +822,24 @@ namespace DocTranslatorAddIn
                     AccessibleName = navLabels[i]
                 };
                 b.FlatAppearance.BorderSize = 0;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(248, 250, 252);
+                b.FlatAppearance.MouseOverBackColor = ColBg;
                 b.Click += (s, e) => SelectPage(idx);
+                b.PreviewKeyDown += (s, e) =>
+                {
+                    if (e.KeyData == Keys.Left || e.KeyData == Keys.Right) e.IsInputKey = true;
+                };
+                b.KeyDown += (s, e) =>
+                {
+                    int next;
+                    if (e.KeyData == Keys.Left) next = (idx + _pages.Length - 1) % _pages.Length;
+                    else if (e.KeyData == Keys.Right) next = (idx + 1) % _pages.Length;
+                    else if (e.KeyData == Keys.Home) next = 0;
+                    else if (e.KeyData == Keys.End) next = _pages.Length - 1;
+                    else return;
+                    e.SuppressKeyPress = true;
+                    SelectPage(next);
+                    _navBtns[next].Focus();
+                };
                 _navBtns[i] = b;
                 navBar.Controls.Add(b, i, 0);
 
@@ -802,7 +854,7 @@ namespace DocTranslatorAddIn
                 Dock = DockStyle.Bottom,
                 Height = statusH,
                 ColumnCount = 2,
-                BackColor = Color.White,
+                BackColor = ColCard,
                 Padding = SP(10, 3, 8, 3)
             };
             statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -811,7 +863,7 @@ namespace DocTranslatorAddIn
 
             _lblStatus = new Label
             {
-                Text = "就绪 · 微软免Key开箱即用，支持 13 种机翻与大模型",
+                Text = "就绪",
                 Dock = DockStyle.Fill,
                 ForeColor = ColMuted,
                 Font = _fontSmall,
@@ -840,6 +892,10 @@ namespace DocTranslatorAddIn
                 pageHost.Controls.Add(_pages[i]);
             }
 
+            topBar.TabIndex = 0;
+            navBar.TabIndex = 1;
+            pageHost.TabIndex = 2;
+            statusBar.TabIndex = 3;
             Controls.Add(pageHost);
             Controls.Add(navBar);
             Controls.Add(topBar);
@@ -853,6 +909,7 @@ namespace DocTranslatorAddIn
             {
                 bool active = i == idx;
                 _pages[i].Visible = active;
+                _navBtns[i].BackColor = active ? ColSoft : ColCard;
                 _navBtns[i].ForeColor = active ? ColTeal : ColMuted;
                 _navBtns[i].Font = active ? _fontBold : _fontBase;
                 _navIndicators[i].BackColor = active ? ColTeal : ColBorder;
@@ -879,16 +936,16 @@ namespace DocTranslatorAddIn
             var hdrRight = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
             _lblEngineBadge = new Label
             {
-                Text = "免Key免费机翻",
+                Text = "免 Key",
                 AutoSize = true,
-                BackColor = Color.FromArgb(236, 253, 245),
-                ForeColor = Color.FromArgb(6, 95, 70),
+                BackColor = ColSoft,
+                ForeColor = ColTeal,
                 Font = _fontSmallBold,
                 UseMnemonic = false,
                 Padding = SP(6, 2, 6, 2),
                 Margin = SP(0, 2, 5, 0)
             };
-            var btnGoCfg = MakeBtn("配置引擎 ▸", "link", 22);
+            var btnGoCfg = MakeBtn("配置 ▸", "link", 22);
             btnGoCfg.Dock = DockStyle.None; btnGoCfg.AutoSize = true; btnGoCfg.Margin = Padding.Empty;
             btnGoCfg.Click += (s, e) =>
             {
@@ -900,7 +957,7 @@ namespace DocTranslatorAddIn
             hdrRight.Controls.Add(btnGoCfg);
 
             TableLayoutPanel c1;
-            CreateCard(stack, "翻译引擎与语言", out c1, hdrRight);
+            CreateCard(stack, "引擎", out c1, hdrRight);
 
             _cboActiveProfile = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 1, 0, 7), AccessibleName = "Active Engine" };
             _cboActiveProfile.SelectedIndexChanged += (s, e) =>
@@ -959,24 +1016,35 @@ namespace DocTranslatorAddIn
                     SavePrefsSilently();
                 }
             };
-            langGrid.Controls.Add(_cboSrcLang, 0, 0);
-            langGrid.Controls.Add(_btnSwapLang, 1, 0);
-            langGrid.Controls.Add(_cboTgtLang, 2, 0);
+            langGrid.Controls.Add(new Label { Text = "原文语言", AutoSize = true, ForeColor = ColMuted, Font = _fontSmallBold, Margin = SP(0, 0, 0, 3) }, 0, 0);
+            langGrid.Controls.Add(new Label { Text = "译文语言", AutoSize = true, ForeColor = ColMuted, Font = _fontSmallBold, Margin = SP(0, 0, 0, 3) }, 2, 0);
+            langGrid.Controls.Add(_cboSrcLang, 0, 1);
+            langGrid.Controls.Add(_btnSwapLang, 1, 1);
+            langGrid.Controls.Add(_cboTgtLang, 2, 1);
+            // A Fill-docked button otherwise inherits the previous row height on resizing.
+            langGrid.RowCount = 2;
+            langGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            langGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Math.Max(S(29), _cboSrcLang.PreferredHeight + S(4))));
+            int langHeight = _fontSmallBold.Height + S(8) + Math.Max(S(29), _cboSrcLang.PreferredHeight + S(4));
+            langGrid.MinimumSize = langGrid.MaximumSize = new Size(0, langHeight);
             AddStackRow(c1, langGrid);
 
             var ctaGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
             ctaGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             ctaGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            _btnTransAll = MakeBtn(" 开始全文翻译", "primary", 36);
+            _btnTransAll = MakeBtn(" 开始全文翻译", "primary", 42);
             ApplyBtnIcon(_btnTransAll, "translate", Color.White);
             _btnTransAll.Margin = SP(0, 0, 4, 0);
             _btnTransAll.Click += (s, e) => StartTranslationAsync(false, null);
-            _btnTransSel = MakeBtn(" 翻译选中区域", "accent", 36);
-            ApplyBtnIcon(_btnTransSel, "selection", Color.White);
+            _btnTransSel = MakeBtn(" 翻译选中区域", "accent", 42);
+            ApplyBtnIcon(_btnTransSel, "selection", ColTeal);
             _btnTransSel.Margin = SP(4, 0, 0, 0);
             _btnTransSel.Click += (s, e) => StartTranslationAsync(true, null);
             ctaGrid.Controls.Add(_btnTransAll, 0, 0);
             ctaGrid.Controls.Add(_btnTransSel, 1, 0);
+            ctaGrid.RowCount = 1;
+            ctaGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Math.Max(S(42), _lineH + S(11))));
+            ctaGrid.MinimumSize = ctaGrid.MaximumSize = new Size(0, Math.Max(S(42), _lineH + S(11)));
             AddStackRow(c1, ctaGrid);
 
             _pnlProgress = new Panel { Dock = DockStyle.Fill, AutoSize = true, Visible = false, Margin = SP(0, 8, 0, 0) };
@@ -997,7 +1065,7 @@ namespace DocTranslatorAddIn
 
             _lstFailed = new ListBox
             {
-                Dock = DockStyle.Fill, Height = S(82), BackColor = ColDangerBg, ForeColor = Color.FromArgb(153, 27, 27),
+                Dock = DockStyle.Fill, Height = S(82), BackColor = ColDangerBg, ForeColor = ColDanger,
                 BorderStyle = BorderStyle.FixedSingle, Visible = false, Margin = SP(0, 6, 0, 0),
                 Font = _fontSmall, HorizontalScrollbar = true, Cursor = Cursors.Hand
             };
@@ -1020,9 +1088,9 @@ namespace DocTranslatorAddIn
 
             // === CARD 2 (ABOVE THE FOLD): View Switch · Export · Restore ===
             TableLayoutPanel cView;
-            CreateCard(stack, "视图切换 · 导出 · 一键还原", out cView);
+            CreateCard(stack, "文档视图", out cView);
 
-            var viewGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 2, Margin = Padding.Empty };
+            var viewGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             for (int i = 0; i < 3; i++) viewGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
             _btnViewBi = MakeBtn("双语对照", "default", 31); _btnViewBi.Click += (s, e) => ExecViewMode("bilingual");
             _btnViewSrc = MakeBtn("仅看原文", "default", 31); _btnViewSrc.Click += (s, e) => ExecViewMode("source");
@@ -1033,10 +1101,20 @@ namespace DocTranslatorAddIn
             viewGrid.Controls.Add(_btnViewBi, 0, 0);
             viewGrid.Controls.Add(_btnViewSrc, 1, 0);
             viewGrid.Controls.Add(_btnViewTgt, 2, 0);
-            viewGrid.Controls.Add(_btnExpTgt, 0, 1);
-            viewGrid.Controls.Add(_btnExpBi, 1, 1);
-            viewGrid.Controls.Add(_btnRest, 2, 1);
             AddStackRow(cView, viewGrid);
+
+            var exports = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            exports.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            exports.Controls.Add(_btnExpTgt, 0, 0);
+            exports.Controls.Add(_btnExpBi, 1, 0);
+            AddStackRow(cView, MakeFieldLabel("导出副本"));
+            AddStackRow(cView, exports);
+            AddStackRow(cView, new Panel { Height = S(1), BackColor = ColBorder, Margin = SP(3, 6, 3, 6) });
+            AddStackRow(cView, _btnRest);
+            _btnRest.Dock = DockStyle.None;
+            _btnRest.Anchor = AnchorStyles.Right;
+            _btnRest.Width = S(152);
 
             // === CARD 3: Collapsible Layout & Scope Drawer ===
             TableLayoutPanel cAdvWrap;
@@ -1088,7 +1166,7 @@ namespace DocTranslatorAddIn
                         _translationHexColor = string.Format("#{0:X2}{1:X2}{2:X2}", cd.Color.R, cd.Color.G, cd.Color.B);
                         _btnPickColor.BackColor = cd.Color;
                         double lum = 0.299 * cd.Color.R + 0.587 * cd.Color.G + 0.114 * cd.Color.B;
-                        _btnPickColor.ForeColor = lum > 150 ? ColText : Color.White;
+                        _btnPickColor.ForeColor = lum > 150 ? Color.Black : Color.White;
                         _btnPickColor.FlatAppearance.BorderColor = lum > 180 ? ColBorder : cd.Color;
                         _btnPickColor.Text = (_isZh ? "译文颜色 (" : "Color (") + _translationHexColor + ")";
                         SavePrefsSilently();
@@ -1206,7 +1284,7 @@ namespace DocTranslatorAddIn
             _lblHelperCharCount = new Label { Text = "0 字", AutoSize = true, ForeColor = ColMuted, Font = _fontSmall, UseMnemonic = false, Anchor = AnchorStyles.Right };
             srcHdr.Controls.Add(_lblHelperCharCount, 1, 0);
 
-            _txtHelperSrc = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Margin = SP(0, 2, 0, 8) };
+            _txtHelperSrc = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = ColCard, Margin = SP(0, 2, 0, 8) };
             _txtHelperSrc.TextChanged += (s, e) =>
             {
                 int n = _txtHelperSrc.Text.Length;
@@ -1217,7 +1295,7 @@ namespace DocTranslatorAddIn
                 if (e.Control && e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; QuickTranslateAsync(); }
             };
 
-            _txtHelperDst = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, Margin = SP(0, 2, 0, 7) };
+            _txtHelperDst = new TextBox { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = ColCard, Margin = SP(0, 2, 0, 7) };
 
             var botWrap = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, Margin = Padding.Empty };
             botWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -1286,7 +1364,7 @@ namespace DocTranslatorAddIn
                 Text = "已保存 11 个",
                 AutoSize = true,
                 Font = _fontSmallBold,
-                BackColor = Color.FromArgb(236, 253, 245),
+                BackColor = ColSoft,
                 ForeColor = ColTeal,
                 UseMnemonic = false,
                 Padding = SP(6, 2, 6, 2),
@@ -1346,7 +1424,7 @@ namespace DocTranslatorAddIn
                 Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = ColMtBg, Padding = SP(9, 7, 9, 7), Margin = SP(0, 0, 0, 8)
             };
-            _lblProviderHint = new Label { Text = "", AutoSize = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, ForeColor = Color.FromArgb(30, 64, 175), Font = _fontSmall, UseMnemonic = false };
+            _lblProviderHint = new Label { Text = "", AutoSize = true, Dock = DockStyle.Fill, BackColor = Color.Transparent, ForeColor = ColBlue, Font = _fontSmall, UseMnemonic = false };
             _wrapLabels.Add(_lblProviderHint);
             _pnlProviderHint.Controls.Add(_lblProviderHint);
             AddStackRow(cEdit, _pnlProviderHint);
@@ -1631,6 +1709,7 @@ namespace DocTranslatorAddIn
 
         private void UpdateToolTips()
         {
+            _btnSwapLang.AccessibleName = _isZh ? "互换语言" : "Swap languages";
             _toolTip.SetToolTip(_btnLang, _isZh ? "切换中文 / English 界面" : "Switch Chinese / English UI");
             _toolTip.SetToolTip(_btnOpenLog, _isZh ? "打开插件诊断日志目录" : "Open diagnostic logs folder");
             _toolTip.SetToolTip(_btnSwapLang, _isZh ? "互换源语言与目标语言" : "Swap source and target languages");
@@ -1641,6 +1720,9 @@ namespace DocTranslatorAddIn
             if (_btnNewProfile != null) _toolTip.SetToolTip(_btnNewProfile, _isZh ? "创建一个全新的自定义引擎配置并自由起名" : "Create a new custom-named engine profile");
             if (_btnSaveAsProfile != null) _toolTip.SetToolTip(_btnSaveAsProfile, _isZh ? "把当前表单配置另存为独立的新引擎，不覆盖原预设" : "Clone current settings into a separate custom engine");
             if (_btnEngineHelp != null) _toolTip.SetToolTip(_btnEngineHelp, _isZh ? "查看如何保存和管理多个自定义命名引擎" : "How to save and name multiple custom engines");
+            _btnExpTgt.AccessibleName = _isZh ? "导出纯译文" : "Export target only";
+            _btnExpBi.AccessibleName = _isZh ? "导出双语" : "Export bilingual copy";
+            _toolTip.SetToolTip(_btnExpBi, _isZh ? "另存为双语副本" : "Export a bilingual .docx copy");
             _toolTip.SetToolTip(_btnExpTgt, _isZh ? "无损另存为纯译文副本，不改动当前文档" : "Export clean target-only .docx copy without modifying current doc");
             _toolTip.SetToolTip(_btnRest, _isZh ? "一键删除全部译文段落，完整恢复原文编号与格式" : "Remove all translations and restore original numbering & formatting");
             _toolTip.SetToolTip(_btnQuickTr, _isZh ? "立即翻译原文框内容 (Ctrl+Enter)" : "Translate source box now (Ctrl+Enter)");
@@ -1825,8 +1907,8 @@ namespace DocTranslatorAddIn
                 ? (_isZh ? "▾ 高级接口地址 / 请求头（可选）" : "▾ Advanced Endpoint / Headers")
                 : (_isZh ? "▸ 高级接口地址 / 请求头（可选）" : "▸ Advanced Endpoint / Headers");
 
-            _pnlProviderHint.BackColor = isMsFree ? Color.FromArgb(236, 253, 245) : (isLlm ? ColLlmBg : ColMtBg);
-            _lblProviderHint.ForeColor = isMsFree ? Color.FromArgb(6, 95, 70) : (isLlm ? ColPurple : Color.FromArgb(30, 64, 175));
+            _pnlProviderHint.BackColor = isMsFree ? ColSoft : (isLlm ? ColLlmBg : ColMtBg);
+            _lblProviderHint.ForeColor = isMsFree ? ColTeal : (isLlm ? ColPurple : ColBlue);
             switch (pt)
             {
                 case "microsoft-free":
@@ -1942,10 +2024,10 @@ namespace DocTranslatorAddIn
             bool isMsFree = pt == "microsoft-free";
 
             _lblEngineBadge.Text = isMsFree
-                ? (_isZh ? "免Key免费机翻" : "Free MT")
-                : (isLlm ? (_isZh ? "大模型 LLM" : "LLM") : (pt == "custom-http" ? (_isZh ? "自定义 HTTP" : "Custom") : (_isZh ? "机器翻译 API" : "MT API")));
-            _lblEngineBadge.BackColor = isMsFree ? Color.FromArgb(236, 253, 245) : (isLlm ? ColLlmBg : ColMtBg);
-            _lblEngineBadge.ForeColor = isMsFree ? Color.FromArgb(6, 95, 70) : (isLlm ? ColPurple : ColBlue);
+                ? (_isZh ? "免 Key" : "Free MT")
+                : (isLlm ? (_isZh ? "大模型" : "LLM") : (pt == "custom-http" ? (_isZh ? "HTTP" : "Custom") : (_isZh ? "机翻" : "MT API")));
+            _lblEngineBadge.BackColor = isMsFree ? ColSoft : (isLlm ? ColLlmBg : ColMtBg);
+            _lblEngineBadge.ForeColor = isMsFree ? ColTeal : (isLlm ? ColPurple : ColBlue);
 
             _numContextWin.Enabled = isLlm;
             _lblCtxLabel.Text = isLlm ? (_isZh ? "上文滑窗" : "Context") : (_isZh ? "上文(仅大模型)" : "Context (LLM)");
@@ -2317,7 +2399,7 @@ namespace DocTranslatorAddIn
                             _translationHexColor = hex;
                             _btnPickColor.BackColor = col;
                             double lum = 0.299 * col.R + 0.587 * col.G + 0.114 * col.B;
-                            _btnPickColor.ForeColor = lum > 150 ? ColText : Color.White;
+                            _btnPickColor.ForeColor = lum > 150 ? Color.Black : Color.White;
                         }
                         catch { }
                         int hi = ReadInt(prefs, "hlColorIdx", 0); if (hi >= 0 && hi < _cboHlColor.Items.Count) _cboHlColor.SelectedIndex = hi;
@@ -3000,7 +3082,7 @@ namespace DocTranslatorAddIn
                 string outTxt = await TranslateSingleChunkAsync(profile, "Hello, translation works!", "en", "zh-CN", false, false, null, null, false, 0, 20000, CancellationToken.None);
                 if (IsDisposed) return;
                 _lblTestRes.Text = (_isZh ? "✓ 连接成功: " : "✓ OK: ") + outTxt;
-                _lblTestRes.ForeColor = Color.FromArgb(22, 163, 74);
+                _lblTestRes.ForeColor = ColTeal;
             }
             catch (Exception ex)
             {
@@ -3026,7 +3108,7 @@ namespace DocTranslatorAddIn
             {
                 if (all[i] == null) continue;
                 bool active = modes[i] == _currentViewMode;
-                all[i].BackColor = active ? ColMtBg : Color.White;
+                all[i].BackColor = active ? ColMtBg : ColCard;
                 all[i].ForeColor = active ? ColBlue : ColText;
                 all[i].Font = active ? _fontBold : _fontBase;
                 all[i].FlatAppearance.BorderColor = active ? ColBlue : ColBorder;
@@ -3083,12 +3165,12 @@ namespace DocTranslatorAddIn
 
         private static readonly Dictionary<string, string> DtZhToEn = new Dictionary<string, string>
         {
-            { "翻译引擎与语言", "Engine & Languages" }, { "配置引擎 ▸", "Configure ▸" },
-            { " 开始全文翻译", " Translate Doc" }, { " 翻译选中区域", " Translate Sel" },
+            { "引擎", "Engine" }, { "配置 ▸", "Configure ▸" },
+            { " 开始全文翻译", " Translate All" }, { " 翻译选中区域", " Selection" },
             { "中止翻译 (Esc)", "Abort (Esc)" }, { "重试失败段", "Retry Failed" },
-            { "视图切换 · 导出 · 一键还原", "Views · Export · Restore" },
-            { "双语对照", "Bilingual" }, { "仅看原文", "Source Only" }, { "仅看译文", "Target Only" },
-            { " 导出纯译文", " Export Target" }, { " 导出双语", " Export Bilingual" }, { " 一键还原", " Restore" },
+            { "文档视图", "Document view" }, { "原文语言", "From" }, { "译文语言", "To" },
+            { "双语对照", "Bilingual" }, { "仅看原文", "Source" }, { "仅看译文", "Target" },
+            { "导出副本", "Export a copy" }, { " 导出纯译文", " Target only" }, { " 导出双语", " Bilingual" }, { " 一键还原", " Restore" },
             { "插入位置", "Placement" }, { "译文视觉区分", "Visual Style" },
             { "自动去除译文编号与标题大纲层级", "Strip numbering & heading outline level" },
             { "保留段内加粗 / 斜体 / 颜色 / 高亮", "Preserve inline bold / italic / color / HL" },
@@ -3132,7 +3214,10 @@ namespace DocTranslatorAddIn
                         c.Tag = c.Text;
                     string key = c.Tag as string;
                     if (!string.IsNullOrEmpty(key) && DtZhToEn.ContainsKey(key))
+                    {
                         c.Text = toZh ? key : DtZhToEn[key];
+                        if (c is Button || c is CheckBox) c.AccessibleName = c.Text.Trim();
+                    }
                 }
                 if (c.HasChildren) TranslateControls(c, toZh);
             }
@@ -3145,7 +3230,7 @@ namespace DocTranslatorAddIn
             string[] labels = _isZh
                 ? new[] { "文档翻译", "划词助手", "引擎配置", "术语提示" }
                 : new[] { "Translate", "Helper", "Engines", "Glossary" };
-            for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].Text = labels[i];
+            for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].AccessibleName = _navBtns[i].Text = labels[i];
             TranslateControls(this, _isZh);
 
             // Localize ALL 9 MT + 12 LLM preset buttons!
@@ -3173,7 +3258,7 @@ namespace DocTranslatorAddIn
             UpdateToolTips();
             HighlightActiveViewButton(_currentViewMode);
             if (_lblStatus.Text.StartsWith("就绪") || _lblStatus.Text.StartsWith("Ready"))
-                _lblStatus.Text = _isZh ? "就绪 · 微软免Key开箱即用，支持 13 种机翻与大模型" : "Ready · Microsoft Free (no key) + 12 MT & LLM engines";
+                _lblStatus.Text = _isZh ? "就绪" : "Ready";
             if (persist) SavePrefsSilently();
         }
 

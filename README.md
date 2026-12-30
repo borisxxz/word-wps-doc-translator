@@ -14,6 +14,12 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ## 界面预览 / Screenshots
 
+主分支将翻译、视图切换、导出和还原分区，减少误操作。聚焦顶部标签后，按左右方向键切换，Home / End 跳到首尾。Windows 原生面板在插件加载时读取系统应用主题，WPS JS 面板跟随宿主提供的色彩偏好。
+
+![主分支 WPS JS 面板（离线演示）](docs/screenshots/05-wps-preview.png)
+
+下图展示此前发布版的 Windows 界面，安装包更新前仍沿用该布局。
+
 | 文档翻译主面板（免 Key 微软翻译 + 视图切换） | 我的引擎配置（自由命名 + 13 种机翻/大模型） |
 | :---: | :---: |
 | ![文档翻译主面板](docs/screenshots/01-translate-home.png) | ![引擎配置面板](docs/screenshots/02-engines-custom.png) |
