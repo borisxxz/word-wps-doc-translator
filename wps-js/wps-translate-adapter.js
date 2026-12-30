@@ -6,6 +6,7 @@
   var unitMap = Object.create(null);
   var scanGeneration = 0;
   var scannedDocKey = '';
+  var scannedDocument = null;
   var explicitUndoDepth = 0;
 
   function getApp() {
@@ -22,21 +23,27 @@
     return { app: app, doc: doc };
   }
 
+  function documentId(doc) {
+    try {
+      var id = String(doc.DocID || '');
+      return id === '0' ? '' : id;
+    } catch (e) { return ''; }
+  }
+
   function getDocKey(doc) {
     var full = '';
     try { full = String(doc.FullName || ''); } catch (e) { }
     if (!full) {
       try { full = String(doc.Name || ''); } catch (e) { }
     }
-    var docId = '';
-    try { if (doc.DocID !== undefined && doc.DocID !== null) docId = String(doc.DocID); } catch (e) { }
-    return full + '|' + docId;
+    return full + '|' + documentId(doc);
   }
 
   function ensureSameDoc(doc) {
     if (!scannedDocKey) return;
     var cur = getDocKey(doc);
-    if (cur !== scannedDocKey) {
+    // Some WPS hosts omit DocID. A name alone also matches a reopened file.
+    if (cur !== scannedDocKey || (scannedDocument && doc !== scannedDocument)) {
       throw new Error('当前活动文档已切换，已停止写入以防错位 / Active document changed; aborted to protect document.');
     }
   }
@@ -126,6 +133,21 @@
 
   function sanitizeParagraphText(raw) {
     return String(raw || '').replace(/\r\n|\r|\n/g, '\v');
+  }
+
+  // Hosts move past a CR + cell marker in either one or two steps. Never
+  // guess document positions from string length (fields may have hidden codes).
+  function trimRangeEnd(rng, raw) {
+    var expected = raw.replace(/\r\x07$|[\r\x07]$/, '');
+    var unsafe = '无法确认单元格或段落边界，未写入 / Cannot safely determine paragraph or cell boundaries.';
+    if (!expected || expected.indexOf('\x07') !== -1) throw new Error(unsafe);
+    if (expected === raw) return;
+    var before = Number(rng.End);
+    rng.MoveEnd(1, -1);
+    if (raw.endsWith('\r\x07') && rng.Text === expected + '\r') rng.MoveEnd(1, -1);
+    if (rng.Text !== expected || !(Number(rng.End) < before && Number(rng.End) > Number(rng.Start))) {
+      throw new Error(unsafe);
+    }
   }
 
   function wordColorToHex(bgr) {
@@ -421,6 +443,15 @@
       return { ok: true };
     }
 
+    // A batch can finish after its last document was closed. The undo record
+    // belongs to the application and must be balanced without an active file.
+    if (method === 'doc.endUndoGroup') {
+      if (explicitUndoDepth > 0 && --explicitUndoDepth === 0) {
+        try { getApp().UndoRecord.EndCustomRecord(); } catch (e) { }
+      }
+      return { ok: true };
+    }
+
     var ctx = getActiveDoc();
     var app = ctx.app;
     var doc = ctx.doc;
@@ -440,22 +471,11 @@
       return { ok: true };
     }
 
-    if (method === 'doc.endUndoGroup') {
-      try {
-        if (explicitUndoDepth > 0) {
-          explicitUndoDepth--;
-          if (explicitUndoDepth === 0 && app.UndoRecord && typeof app.UndoRecord.EndCustomRecord === 'function') {
-            app.UndoRecord.EndCustomRecord();
-          }
-        }
-      } catch (e) { }
-      return { ok: true };
-    }
-
     if (method === 'doc.scanUnits') {
       unitMap = Object.create(null);
       scanGeneration++;
       scannedDocKey = getDocKey(doc);
+      scannedDocument = documentId(doc) ? null : doc;
       var trList = getBookmarks(doc, TR_PREFIX).map(function (b) {
         return { id: String(b.Name).slice(TR_PREFIX.length), st: Number(b.Range.StoryType), s: Number(b.Range.Start), e: Number(b.Range.End) };
       });
@@ -604,20 +624,10 @@
         var origStart = Number(origRng.Start);
         var origEnd = Number(origRng.End);
         var insPos = origEnd;
-        if (isCellEnd || (raw.length > 0 && raw.charCodeAt(raw.length - 1) === 13)) {
-          try {
-            var endProbe = origRng.Duplicate;
-            endProbe.MoveEnd(1, -1);
-            insPos = Number(endProbe.End);
-            var pTxt = String(endProbe.Text || '');
-            var lastC = pTxt.length ? pTxt.charCodeAt(pTxt.length - 1) : 0;
-            if (isCellEnd && (lastC === 13 || lastC === 7)) {
-              endProbe.MoveEnd(1, -1);
-              insPos = Number(endProbe.End);
-            }
-          } catch (e) {
-            insPos = Math.min(origEnd, origStart + cleanText(raw).length);
-          }
+        if (raw.endsWith('\r') || raw.indexOf('\x07') !== -1) {
+          var endProbe = origRng.Duplicate;
+          trimRangeEnd(endProbe, raw);
+          insPos = Number(endProbe.End);
         }
         if (insPos < origStart) insPos = origStart;
         var cleanLen = insPos - origStart;
@@ -786,9 +796,7 @@
       return withDocBatch(app, doc, '替换选中译文', function () {
         var rng = sel.Range.Duplicate;
         var rawSel = String(rng.Text || '');
-        if (rawSel.length > 0 && (rawSel.charCodeAt(rawSel.length - 1) === 13 || rawSel.charCodeAt(rawSel.length - 1) === 7)) {
-          try { rng.MoveEnd(1, -1); } catch (e) { }
-        }
+        trimRangeEnd(rng, rawSel);
         rng.Text = sanitizeParagraphText(params.text || '');
         try { rng.Select(); } catch (e) { }
         return { ok: true };
@@ -798,5 +806,8 @@
     return { ok: true };
   }
 
-  root.WpsTranslateHost = { invoke: invoke };
+  root.WpsTranslateHost = {
+    invoke: invoke,
+    activeDocumentId: function () { return documentId(getActiveDoc().doc); }
+  };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

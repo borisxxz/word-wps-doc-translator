@@ -20,7 +20,7 @@
     var pending = Object.create(null);
     var nextId = 1;
     var listeners = Object.create(null);
-    var activeControllers = new Set();
+    var activeControllers = new Map();
 
     function emit(event, payload) {
       var arr = listeners[event] || [];
@@ -54,18 +54,19 @@
       });
     }
 
-    function abortAllHttp() {
-      activeControllers.forEach(function (ctrl) {
+    function abortAllHttp(group) {
+      activeControllers.forEach(function (owner, ctrl) {
+        if (group !== undefined && owner !== group) return;
         try { ctrl.abort(); } catch (e) { }
+        activeControllers.delete(ctrl);
       });
-      activeControllers.clear();
     }
 
-    function browserHttpRequest(req, corsProxyUrl, corsProxyToken, timeoutMs) {
+    function browserHttpRequest(req, corsProxyUrl, corsProxyToken, timeoutMs, group) {
       var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       var timer = null;
       if (ctrl) {
-        activeControllers.add(ctrl);
+        activeControllers.set(ctrl, group);
         timer = setTimeout(function () { try { ctrl.abort(); } catch (e) { } }, timeoutMs || 60000);
       }
       function cleanup() {
@@ -162,16 +163,13 @@
           window.chrome.webview.postMessage(JSON.stringify({ id: id, method: method, params: params || {} }));
         });
       }
+      if (method === 'http.request') {
+        return browserHttpRequest(params.request, params.corsProxyUrl, params.corsProxyToken, params.timeoutMs, params.group);
+      }
       if (hostType === 'wps-js') {
-        if (method === 'http.request') {
-          return browserHttpRequest(params.request, params.corsProxyUrl, params.corsProxyToken, params.timeoutMs);
-        }
         return Promise.resolve().then(function () {
           return window.WpsTranslateHost.invoke(method, params || {});
         });
-      }
-      if (method === 'http.request') {
-        return browserHttpRequest(params.request, params.corsProxyUrl, params.corsProxyToken, params.timeoutMs);
       }
       return invokeMock(method, params || {});
     }

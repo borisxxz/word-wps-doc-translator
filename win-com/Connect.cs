@@ -94,7 +94,7 @@ namespace DocTranslatorAddIn
           <button id='BtnDtToggle' label='翻译面板' size='large' getImage='GetRibbonImage' onAction='OnTogglePane' screentip='打开或关闭零浏览器文档翻译侧边栏（默认微软免Key开箱即用）' />
           <button id='BtnDtAll' label='开始全文翻译' size='large' getImage='GetRibbonImage' onAction='OnTranslateAll' screentip='逐段翻译当前文档并将译文保格式插入原段落下方' />
           <button id='BtnDtSel' label='翻译选中区域' size='normal' getImage='GetRibbonImage' onAction='OnTranslateSelection' screentip='仅翻译当前选中的段落' />
-          <button id='BtnDtAbort' label='中止翻译' size='normal' getImage='GetRibbonImage' onAction='OnAbortTranslate' screentip='立即中止正在进行的翻译任务' />
+          <button id='BtnDtAbort' label='中止全部翻译' size='normal' getImage='GetRibbonImage' onAction='OnAbortTranslate' screentip='中止当前应用所有文档窗格中的批量翻译任务' />
         </group>
         <group id='GrpDtView' label='视图与还原'>
           <menu id='MenuDtView' label='显示内容' size='large' getImage='GetRibbonImage' screentip='在双语对照、仅原文、仅译文三种阅读视图间无损切换'>

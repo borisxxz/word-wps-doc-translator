@@ -80,8 +80,10 @@
     currentView: 'bilingual',
     running: false,
     quickBusy: false,
+    helperRevision: 0,
     testBusy: false,
-    runner: null,
+    batch: null,
+    initialized: false,
     lastFailedUnits: [],
     lastActionTs: 0
   };
@@ -432,7 +434,7 @@
       smartSkip: $('chkSmartSkip').checked,
       resume: $('chkResume').checked,
       concurrency: parseInt($('inpConcurrency').value, 10) || 3,
-      contextWin: parseInt($('inpContextWin').value, 10) || 1,
+      contextWin: parseInt($('inpContextWin').value || '1', 10),
       body: $('scopeBody').checked,
       tables: $('scopeTables').checked,
       headers: $('scopeHeaders').checked,
@@ -507,9 +509,11 @@
       syncVisualSubVisibility();
       applyI18n();
       renderProfileSelects();
+      return !(resp && resp.status === 'corrupt');
     }).catch(function () {
       applyI18n();
       renderProfileSelects();
+      return false;
     });
   }
 
@@ -589,8 +593,9 @@
     refreshActiveEngineIndicators();
   }
 
-  function httpForward(httpReq) {
+  function httpForward(httpReq, group) {
     return bridge.call('http.request', {
+      group: group,
       request: httpReq,
       corsProxyUrl: state.corsProxyUrl,
       proxyToken: state.proxyToken
@@ -599,6 +604,7 @@
 
   function setRunningUI(isRunning) {
     state.running = isRunning;
+    if (!isRunning) state.batch = null;
     $('btnTranslateAll').disabled = isRunning;
     $('btnTranslateSel').disabled = isRunning;
     $('runControlsRow').style.display = (isRunning || state.lastFailedUnits.length > 0) ? 'grid' : 'none';
@@ -606,8 +612,19 @@
     $('btnRetryFailed').style.display = (!isRunning && state.lastFailedUnits.length > 0) ? 'inline-flex' : 'none';
   }
 
+  function abortTranslation() {
+    var batch = state.batch;
+    if (!batch || batch.aborted) return;
+    batch.aborted = true;
+    if (batch.runner) {
+      batch.runner.abort();
+      if (bridge.abortAllHttp) bridge.abortAllHttp('batch');
+    }
+    setStatus(i18n.getLang() === 'zh-CN' ? '正在中止翻译...' : 'Stopping translation...', 'err');
+  }
+
   function startTranslation(selectionOnly, retryUnits) {
-    if (state.running) return;
+    if (!state.initialized || state.running) return;
     var isZh = i18n.getLang() === 'zh-CN';
     var profileRef = getProfileById(state.activeProfileId);
     if (!profileRef) { setStatus('No API profile selected', 'err'); return; }
@@ -632,13 +649,19 @@
     $('progressPct').textContent = '0%';
     $('failedLogBox').style.display = 'none';
     $('failedLogBox').innerHTML = '';
+    var batch = { aborted: false, runner: null };
+    state.batch = batch;
     setRunningUI(true);
     setStatus(i18n.t('statusScanning'));
 
     var t0 = Date.now();
     var undoOpened = false;
+    function checkCancellation() {
+      if (batch.aborted) throw new Error(i18n.t('statusAborted', { t: 0 }));
+    }
 
     bridge.call('doc.checkWritable', {}).then(function (wRes) {
+      checkCancellation();
       if (wRes && wRes.ok === false) throw new Error(wRes.reason || 'Document is not writable');
       if (retryUnits) return retryUnits;
       return bridge.call('doc.scanUnits', {
@@ -652,21 +675,23 @@
         includeRuns: $('chkPreserveInline').checked
       }).then(function (r) { return (r && r.units) || []; });
     }).then(function (units) {
+      checkCancellation();
       if (!units.length) {
-        setRunningUI(false);
         setStatus(isZh ? '未检测到可翻译段落' : 'No translatable paragraphs found', 'err');
         return;
       }
 
-      return bridge.call('doc.beginUndoGroup', { label: '文档批量翻译' }).catch(function () {}).then(function () {
-        undoOpened = true;
+      return bridge.call('doc.beginUndoGroup', { label: '文档批量翻译' }).then(function (r) {
+        undoOpened = !r || r.ok !== false;
+      }).catch(function () {}).then(function () {
+        checkCancellation();
         var runner = Queue.createTranslationRunner({
-          httpRequest: httpForward,
+          httpRequest: function (request) { return httpForward(request, 'batch'); },
           applyTranslation: function (unit, payload) {
             return bridge.call('doc.applyTranslation', { unitId: unit.id, payload: payload });
           }
         });
-        state.runner = runner;
+        batch.runner = runner;
 
         return runner.run(units, {
           profile: profile,
@@ -714,7 +739,6 @@
             failBox.appendChild(btn);
           });
         }
-        setRunningUI(false);
         if (finalStats.aborted) {
           setStatus(i18n.t('statusAborted', { t: finalStats.translated }), 'err');
         } else {
@@ -722,17 +746,28 @@
         }
       });
     }).catch(function (err) {
-      setRunningUI(false);
       setStatus((err && err.message) || String(err), 'err');
     }).then(function () {
-      if (undoOpened) bridge.call('doc.endUndoGroup', {}).catch(function () {});
+      if (undoOpened) return bridge.call('doc.endUndoGroup', {}).catch(function () {});
+    }).then(function () {
+      setRunningUI(false);
     });
+  }
+
+  function invalidateHelper() {
+    state.helperRevision++;
+    if (state.quickBusy && bridge.abortAllHttp) bridge.abortAllHttp('helper');
+    if (!state.running && !state.testBusy) setStatus(i18n.t('statusReadyBar'));
+    state.quickBusy = false;
+    $('btnQuickTranslate').disabled = false;
+    $('txtHelperDst').value = '';
   }
 
   function runQuickTranslate() {
     if (state.quickBusy) return;
     var src = $('txtHelperSrc').value.trim();
     if (!src) return;
+    var revision = ++state.helperRevision;
     state.quickBusy = true;
     $('btnQuickTranslate').disabled = true;
     setStatus(i18n.getLang() === 'zh-CN' ? '划词翻译中...' : 'Translating...');
@@ -742,15 +777,21 @@
       targetLang: $('selTgtLang').value,
       customPrompt: state.customPrompt,
       matchedTerms: Glossary.matchRelevantTerms(src, Glossary.parseGlossaryText(state.glossaryText))
-    }, httpForward, 1).then(function (dst) {
+    }, function (request) {
+      if (revision !== state.helperRevision) throw new Error('Translation cancelled');
+      return httpForward(request, 'helper');
+    }, 1).then(function (dst) {
+      if (revision !== state.helperRevision) return;
       $('txtHelperDst').value = dst;
       setStatus(i18n.getLang() === 'zh-CN' ? '划词翻译完成' : 'Done', 'ok');
       if ($('chkAutoCopy').checked && navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(dst).catch(function () {});
       }
     }).catch(function (e) {
+      if (revision !== state.helperRevision) return;
       setStatus((e && e.message) || String(e), 'err');
     }).then(function () {
+      if (revision !== state.helperRevision) return;
       state.quickBusy = false;
       $('btnQuickTranslate').disabled = false;
     });
@@ -760,9 +801,7 @@
     document.addEventListener('keydown', function (e) {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape' && state.running) {
-        if (state.runner) state.runner.abort();
-        if (bridge.abortAllHttp) bridge.abortAllHttp();
-        setStatus('正在中止翻译...', 'err');
+        abortTranslation();
       }
     });
 
@@ -824,10 +863,7 @@
 
     $('btnTranslateAll').onclick = function () { startTranslation(false, null); };
     $('btnTranslateSel').onclick = function () { startTranslation(true, null); };
-    $('btnAbort').onclick = function () {
-      if (state.runner) state.runner.abort();
-      if (bridge.abortAllHttp) bridge.abortAllHttp();
-    };
+    $('btnAbort').onclick = abortTranslation;
     $('btnRetryFailed').onclick = function () {
       if (state.lastFailedUnits.length) startTranslation(false, state.lastFailedUnits.slice());
     };
@@ -861,7 +897,14 @@
     $('btnRestore').onclick = function () {
       var isZh = i18n.getLang() === 'zh-CN';
       if (state.running) { setStatus(isZh ? '请先中止翻译后再还原' : 'Stop translation before restoring', 'err'); return; }
-      if (typeof window.confirm === 'function' && !window.confirm(isZh ? '确认一键清除当前文档中的所有译文并恢复原文？' : 'Remove all translations and restore original document?')) return;
+      if (typeof window.confirm !== 'function') {
+        setStatus(isZh ? '无法确认还原，未更改文档。' : 'Cannot confirm restoration. Document unchanged.', 'err');
+        return;
+      }
+      if (!window.confirm(isZh ? '确认一键清除当前文档中的所有译文并恢复原文？' : 'Remove all translations and restore original document?')) {
+        setStatus(isZh ? '已取消还原，未更改文档。' : 'Restoration cancelled. Document unchanged.');
+        return;
+      }
       bridge.call('doc.restoreOriginal', {}).then(function (r) {
         highlightViewBtn('bilingual');
         var rm = (r && r.removed) || 0;
@@ -872,9 +915,12 @@
     // Helper tab
     $('btnGrabSelection').onclick = function () {
       var isZh = i18n.getLang() === 'zh-CN';
+      var revision = state.helperRevision;
       bridge.call('doc.getSelectionText', {}).then(function (r) {
+        if (revision !== state.helperRevision) return;
         var txt = (r && r.text) || '';
         if (!txt) { setStatus(isZh ? '文档当前未选中文本' : 'No text selected in document', 'err'); return; }
+        invalidateHelper();
         $('txtHelperSrc').value = txt;
         $('helperCharCount').textContent = txt.length + (isZh ? ' 字' : ' chars');
         if ($('chkGrabAutoTr').checked) runQuickTranslate();
@@ -883,10 +929,11 @@
     $('btnQuickTranslate').onclick = runQuickTranslate;
     $('btnHelperClear').onclick = function () {
       $('txtHelperSrc').value = '';
-      $('txtHelperDst').value = '';
+      invalidateHelper();
       $('helperCharCount').textContent = i18n.getLang() === 'zh-CN' ? '0 字' : '0 chars';
     };
     $('txtHelperSrc').addEventListener('input', function () {
+      invalidateHelper();
       $('helperCharCount').textContent = this.value.length + (i18n.getLang() === 'zh-CN' ? ' 字' : ' chars');
     });
     $('txtHelperSrc').addEventListener('keydown', function (e) {
@@ -1053,30 +1100,61 @@
       if (payload.ts) state.lastActionTs = payload.ts;
       if (payload.action === 'translateAll') { switchTab('translate'); startTranslation(false, null); }
       else if (payload.action === 'translateSelection') { switchTab('translate'); startTranslation(true, null); }
-      else if (payload.action === 'abort') { if (state.runner) state.runner.abort(); }
+      else if (payload.action === 'abort') { abortTranslation(); }
+      else if (payload.action === 'restoreOriginal') { $('btnRestore').onclick(); }
       else if (payload.action === 'openHelper') { switchTab('helper'); $('btnGrabSelection').click(); }
       else if (payload.action === 'openSettings') { switchTab('engines'); }
     }
     bridge.on('ribbon.action', handleRibbonAction);
 
-    function consumePendingWpsAction() {
+    // The ribbon writes the same command to two stores. Consume both in a single
+    // pass so recreating the task pane cannot replay the other copy.
+    function takeCommand(store) {
       try {
-        var raw = localStorage.getItem('dt_pending_action');
-        if (raw) localStorage.removeItem('dt_pending_action');
-        if (!raw && window.wps && window.wps.PluginStorage) {
-          raw = window.wps.PluginStorage.getItem('dt_pending_action');
-          if (raw) window.wps.PluginStorage.removeItem('dt_pending_action');
-        }
-        if (!raw) return;
-        handleRibbonAction(raw[0] === '{' ? JSON.parse(raw) : { action: raw });
+        var raw = store.getItem('dt_pending_action');
+        if (!raw) return null;
+        store.removeItem('dt_pending_action');
+        var command = JSON.parse(raw);
+        if (command && typeof command.ts === 'number') return command;
       } catch (e) { }
+      return null;
+    }
+    function consumePendingWpsAction(discard, initial) {
+      if (!state.initialized) return;
+      var local, plugin;
+      try { local = takeCommand(localStorage); } catch (e) { }
+      try {
+        var host = window.wps || window.Application;
+        if (host) plugin = takeCommand(host.PluginStorage);
+      } catch (e) { }
+      var command = plugin && (!local || plugin.ts > local.ts) ? plugin : local;
+      if (discard || !command) return;
+      var age = Date.now() - command.ts;
+      if (age < 0 || age > 30000) return;
+      if (initial && !command.documentId && command.action !== 'abort' && command.action !== 'openSettings') {
+        setStatus(i18n.getLang() === 'zh-CN' ? '无法确认原文档，请选中目标文档后在面板重新操作。' :
+          'Cannot identify the original document. Select the intended document and retry in the pane.', 'err');
+        return;
+      }
+      if (command.documentId) {
+        var currentId = '';
+        try { currentId = window.WpsTranslateHost.activeDocumentId(); } catch (e) { }
+        if (command.documentId !== currentId) {
+          setStatus(i18n.getLang() === 'zh-CN' ? '活动文档已切换，请重新执行操作。' : 'Active document changed. Please try again.', 'err');
+          return;
+        }
+      }
+      handleRibbonAction(command);
     }
     window.addEventListener('storage', function (e) { if (e.key === 'dt_pending_action') consumePendingWpsAction(); });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) consumePendingWpsAction(); });
-    consumePendingWpsAction();
+    return consumePendingWpsAction;
   }
 
-  bindEvents();
+  var consumeInitialAction = bindEvents();
   highlightViewBtn(state.currentView);
-  loadConfig();
+  loadConfig().then(function (loaded) {
+    state.initialized = true;
+    consumeInitialAction(!loaded, true);
+  });
 })();

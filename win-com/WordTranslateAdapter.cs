@@ -18,6 +18,7 @@ namespace DocTranslatorAddIn
         private readonly Dictionary<string, string> _unitSources = new Dictionary<string, string>();
         private long _scanGeneration;
         private string _scannedDocKey = "";
+        private object _scannedDocument;
         private bool _externalUndoActive;
 
         public WordTranslateAdapter(object application)
@@ -44,6 +45,7 @@ namespace DocTranslatorAddIn
             _unitRanges.Clear();
             _unitSources.Clear();
             _scannedDocKey = "";
+            _scannedDocument = null;
         }
 
         private static string GetDocKey(dynamic doc)
@@ -66,6 +68,12 @@ namespace DocTranslatorAddIn
             }
             catch { }
             return ptrPart + "|" + namePart;
+        }
+
+        private bool IsScannedDocument(object doc)
+        {
+            return (_scannedDocument == null || ReferenceEquals(_scannedDocument, doc)) &&
+                _scannedDocKey == GetDocKey(doc);
         }
 
         private static void EnsureWritableDocument(dynamic doc)
@@ -533,6 +541,8 @@ namespace DocTranslatorAddIn
             DisposeCachedRanges();
             _scanGeneration++;
             _scannedDocKey = GetDocKey(doc);
+            // A name cannot identify a reopened file if COM identity was unavailable.
+            if (_scannedDocKey.StartsWith("|", StringComparison.Ordinal)) _scannedDocument = doc;
 
             List<Tuple<int, int, int>> trRanges;
             Dictionary<string, Tuple<int, int, int>> origRanges;
@@ -933,6 +943,8 @@ namespace DocTranslatorAddIn
                 return new Dictionary<string, object> { { "ok", false } };
             try
             {
+                if (!IsScannedDocument(GetActiveDocument()))
+                    return new Dictionary<string, object> { { "ok", false } };
                 int storyType = 1;
                 try { storyType = Convert.ToInt32(rng.StoryType); } catch { }
                 if (storyType >= 6 && storyType <= 11)
@@ -950,6 +962,24 @@ namespace DocTranslatorAddIn
             }
         }
 
+        // MoveEnd can consume a CR + cell marker in one or two steps. Confirm
+        // the resulting text instead of assuming text length equals range length.
+        private static void TrimRangeEnd(dynamic range, string raw)
+        {
+            const string message = "无法确认单元格或段落边界，未写入 / Cannot safely determine paragraph or cell boundaries.";
+            bool pair = raw.EndsWith("\r\x07", StringComparison.Ordinal);
+            int count = pair ? 2 : (raw.EndsWith("\r", StringComparison.Ordinal) || raw.EndsWith("\x07", StringComparison.Ordinal) ? 1 : 0);
+            string expected = raw.Substring(0, raw.Length - count);
+            if (expected.Length == 0 || expected.IndexOf('\x07') >= 0) throw new InvalidOperationException(message);
+            if (count == 0) return;
+            int before = Convert.ToInt32(range.End);
+            range.MoveEnd(1, -1);
+            if (pair && Convert.ToString(range.Text) == expected + "\r") range.MoveEnd(1, -1);
+            int end = Convert.ToInt32(range.End);
+            if (Convert.ToString(range.Text) != expected || end >= before || end <= Convert.ToInt32(range.Start))
+                throw new InvalidOperationException(message);
+        }
+
         private object ApplyTranslation(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
@@ -963,7 +993,7 @@ namespace DocTranslatorAddIn
             if (!_unitRanges.TryGetValue(unitId, out origRng) || origRng == null)
                 return new Dictionary<string, object> { { "ok", false } };
 
-            if (!string.IsNullOrEmpty(_scannedDocKey) && GetDocKey(doc) != _scannedDocKey)
+            if (!IsScannedDocument((object)doc))
                 throw new InvalidOperationException("当前活动文档已切换，已停止写入以避免误写其他文档。");
 
             // Normalize CRLF, bare CR, and LF -> vertical tab (\v) so paragraph bookmarks are never split unexpectedly
@@ -984,30 +1014,20 @@ namespace DocTranslatorAddIn
             string source;
             if (!_unitSources.TryGetValue(unitId, out source) || rawOrig != source)
                 throw new InvalidOperationException("原文已修改，请重新扫描 / Source changed. Rescan document.");
-            bool isCellEnd = rawOrig.EndsWith("\x07");
+            bool isCellEnd = rawOrig.EndsWith("\x07", StringComparison.Ordinal);
             int origStart = Convert.ToInt32(origRng.Start);
             int origEnd = Convert.ToInt32(origRng.End);
 
             // Probe Range.End BEFORE opening UndoRecord so neither hyperlinks nor 1/2-unit cell marks ever split mid-paragraph
             int insertPos = origEnd;
-            if (isCellEnd || rawOrig.EndsWith("\r"))
+            if (rawOrig.IndexOf('\x07') >= 0 || rawOrig.EndsWith("\r", StringComparison.Ordinal))
             {
                 dynamic endProbe = null;
                 try
                 {
                     endProbe = origRng.Duplicate;
-                    endProbe.MoveEnd(1, -1); // wdCharacter = 1
+                    TrimRangeEnd(endProbe, rawOrig);
                     insertPos = Convert.ToInt32(endProbe.End);
-                    string probeTxt = Convert.ToString(endProbe.Text) ?? "";
-                    if (isCellEnd && (probeTxt.EndsWith("\r") || probeTxt.EndsWith("\x07")))
-                    {
-                        endProbe.MoveEnd(1, -1);
-                        insertPos = Convert.ToInt32(endProbe.End);
-                    }
-                }
-                catch
-                {
-                    insertPos = Math.Min(origEnd, origStart + CleanText(rawOrig).Length);
                 }
                 finally { ReleaseCom((object)endProbe); }
             }
@@ -1558,10 +1578,7 @@ namespace DocTranslatorAddIn
                 {
                     r = _app.Selection.Range.Duplicate;
                     string rawSel = Convert.ToString(r.Text) ?? "";
-                    if (rawSel.EndsWith("\r") || rawSel.EndsWith("\x07"))
-                    {
-                        try { r.MoveEnd(1, -1); } catch { }
-                    }
+                    TrimRangeEnd(r, rawSel);
                     r.Text = text;
                     r.Select();
                 }

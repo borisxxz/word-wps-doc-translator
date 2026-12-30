@@ -19,8 +19,16 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function (SmartSkip, InlineTags, Glossary, Chunker, Providers) {
   'use strict';
 
-  function sleep(ms) {
-    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  function sleep(ms, gate) {
+    return new Promise(function (resolve) {
+      var timer = setTimeout(wake, ms);
+      function wake() {
+        clearTimeout(timer);
+        if (gate.waiters) gate.waiters.delete(wake);
+        resolve();
+      }
+      if (gate.waiters) gate.waiters.add(wake);
+    });
   }
 
   function isRetryableError(err) {
@@ -39,7 +47,8 @@
 
     function attempt(n) {
       var waitMs = Math.max(0, (rateGate.untilMs || 0) - Date.now());
-      return (waitMs > 0 ? sleep(waitMs) : Promise.resolve()).then(function () {
+      return (waitMs > 0 ? sleep(waitMs, rateGate) : Promise.resolve()).then(function () {
+        if (rateGate.aborted) throw new Error('Translation cancelled');
         // Rebuild request INSIDE retry loop so Baidu/Youdao salts & Tencent TC3 timestamps stay fresh
         var httpReq = Providers.buildProviderRequest(profile, req);
         return httpFn(httpReq);
@@ -49,13 +58,16 @@
         }
         return Providers.parseProviderResponse(profile, resp.status, resp.body, parseOpts);
       }).catch(function (err) {
-        if (n < retries && isRetryableError(err)) {
+        if (!rateGate.aborted && n < retries && isRetryableError(err)) {
           var jitter = 100 + Math.floor(Math.random() * 400);
           var delay = 450 * Math.pow(2, n) + jitter;
           if (isRateLimitError(err)) {
             rateGate.untilMs = Math.max(rateGate.untilMs || 0, Date.now() + delay);
           }
-          return sleep(delay).then(function () { return attempt(n + 1); });
+          return sleep(delay, rateGate).then(function () {
+            if (rateGate.aborted) throw err;
+            return attempt(n + 1);
+          });
         }
         throw err;
       });
@@ -65,23 +77,32 @@
   }
 
   function createTranslationRunner(deps) {
-    var aborted = false;
+    var activeGate = null;
     var sessionCache = new Map();
 
-    function abort() { aborted = true; }
+    function abort() {
+      if (!activeGate) return;
+      activeGate.aborted = true;
+      activeGate.waiters.forEach(function (wake) { wake(); });
+      activeGate = null;
+      // Cached promises can resolve with a partial paragraph after cancellation.
+      clearCache();
+    }
     function clearCache() { sessionCache.clear(); }
 
     function run(units, config, callbacks) {
-      aborted = false;
+      abort();
       callbacks = callbacks || {};
       var profile = config.profile || {};
       var pType = profile.type || 'openai-compat';
       var isLlm = Providers.isLlmProvider ? Providers.isLlmProvider(pType) : (pType === 'openai-compat' || pType === 'anthropic' || pType === 'gemini' || pType === 'azure-openai');
       var concurrency = Math.max(1, Math.min(8, parseInt(config.concurrency, 10) || 3));
-      var contextWindow = isLlm ? Math.max(0, Math.min(3, parseInt(config.contextWindow, 10) || 1)) : 0;
+      var requestedContext = parseInt(config.contextWindow, 10);
+      var contextWindow = isLlm ? Math.max(0, Math.min(3, isNaN(requestedContext) ? 1 : requestedContext)) : 0;
       var preserveInline = config.preserveInline !== false;
       var glossaryEntries = config.glossary || [];
-      var rateGate = { untilMs: 0 };
+      var rateGate = { untilMs: 0, aborted: false, waiters: new Set() };
+      activeGate = rateGate;
       var startedAt = Date.now();
 
       var stats = {
@@ -128,7 +149,7 @@
           var p = Promise.resolve();
           chunkList.forEach(function (ck) {
             p = p.then(function () {
-              if (aborted) return;
+              if (rateGate.aborted) return;
               return translateSingleText(profile, {
                 text: ck,
                 sourceLang: config.sourceLang || 'auto',
@@ -147,7 +168,7 @@
         }
 
         return runChunks(chunks, prep.usedMarkup).then(function (joined) {
-          if (aborted || !useMtGlossary || prep.replacements.length === 0) return joined;
+          if (rateGate.aborted || !useMtGlossary || prep.replacements.length === 0) return joined;
           var restored = Glossary.restoreMtGlossary(joined, prep.replacements);
           // Fallback without placeholders if MT engine stripped a sentinel token
           if (restored.missingCount > 0) {
@@ -160,7 +181,7 @@
 
       function worker() {
         function next() {
-          if (aborted) return Promise.resolve();
+          if (rateGate.aborted) return Promise.resolve();
           var idx = cursor++;
           if (idx >= units.length) return Promise.resolve();
           var unit = units[idx];
@@ -216,18 +237,20 @@
             trPromise = translateWithChunkingAndGlossary(encoded.taggedText, encoded, matchedTerms, contextPrev);
             if (config.useCache !== false) {
               sessionCache.set(cacheKey, trPromise);
-              trPromise.catch(function () { sessionCache.delete(cacheKey); });
+              trPromise.catch(function () {
+                if (sessionCache.get(cacheKey) === trPromise) sessionCache.delete(cacheKey);
+              });
             }
           }
 
           return trPromise.then(function (rawTranslated) {
-            if (aborted) return;
+            if (rateGate.aborted) return;
             // Normalize CRLF / CR / LF -> \v BEFORE decodeInlineStyles so styledSpans offsets align 1:1 with Word/WPS!
             var normTranslated = String(rawTranslated || '').replace(/\r\n/g, '\v').replace(/\r/g, '\v').replace(/\n/g, '\v');
             var unescHtml = encoded.hasInlineStyles && (pType === 'deepl' || pType === 'microsoft-free' || pType === 'microsoft' || pType === 'google');
             var decoded = InlineTags.decodeInlineStyles(normTranslated, encoded.styleMap, unescHtml);
             return enqueueWrite(function () {
-              if (aborted) return;
+              if (rateGate.aborted) return;
               return Promise.resolve(deps.applyTranslation(unit, {
                 translatedText: decoded.plainText,
                 styledSpans: decoded.styledSpans,
@@ -248,6 +271,7 @@
               });
             });
           }).catch(function (err) {
+            if (rateGate.aborted) return;
             stats.failed++;
             stats.done++;
             stats.failedUnits.push({ unit: unit, error: (err && err.message) || String(err) });
@@ -263,7 +287,8 @@
       return Promise.all(workers).then(function () {
         return writeChain;
       }).then(function () {
-        stats.aborted = aborted;
+        if (activeGate === rateGate) activeGate = null;
+        stats.aborted = rateGate.aborted;
         emitProgress(null);
         return stats;
       });

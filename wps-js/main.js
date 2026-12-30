@@ -45,7 +45,13 @@
   }
 
   function dispatchAction(actionName) {
-    var payload = JSON.stringify({ action: actionName, ts: Date.now() });
+    var command = { action: actionName, ts: Date.now() };
+    var host = window.WpsTranslateHost;
+    if (actionName !== 'abort' && actionName !== 'openSettings' && host && host.activeDocumentId) {
+      try { command.documentId = host.activeDocumentId(); }
+      catch (e) { window.alert(e.message); return; }
+    }
+    var payload = JSON.stringify(command);
     try { localStorage.setItem('dt_pending_action', payload); } catch (e) { }
     try {
       var app = getWpsApp();
@@ -78,8 +84,6 @@
   window.OnViewTarget = function () { runHostCmd('切换仅译文视图', 'doc.setViewMode', { mode: 'target' }); };
   window.OnExportTarget = function () { runHostCmd('导出纯译文副本', 'doc.exportCopy', { mode: 'target' }); };
   window.OnExportBilingual = function () { runHostCmd('导出双语对照副本', 'doc.exportCopy', { mode: 'bilingual' }); };
-  window.OnRestoreOriginal = function () {
-    if (typeof window.confirm === 'function' && !window.confirm('确认一键清除当前文档中的所有译文并恢复原文？')) return;
-    runHostCmd('一键文档还原', 'doc.restoreOriginal', {});
-  };
+  // Confirm inside the task pane, where a running translation can block restoration.
+  window.OnRestoreOriginal = function () { dispatchAction('restoreOriginal'); };
 })();

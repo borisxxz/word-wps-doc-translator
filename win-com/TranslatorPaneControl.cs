@@ -124,7 +124,7 @@ namespace DocTranslatorAddIn
         private string _glossaryText = "";
         private string _translationHexColor = "#1D4ED8";
         private string _currentViewMode = "bilingual";
-        private bool _quickBusy;
+        private CancellationTokenSource _quickCts;
         private bool _testBusy;
 
         // Cached disposable GDI resources (zero GDI leaks!)
@@ -299,6 +299,7 @@ namespace DocTranslatorAddIn
         public void BeginShutdown()
         {
             _shuttingDown = true;
+            CancelQuickTranslation();
             var cts = Interlocked.Exchange(ref _cts, null);
             if (cts != null)
             {
@@ -1287,6 +1288,8 @@ namespace DocTranslatorAddIn
             _txtHelperSrc = new TextBox { Multiline = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.FixedSingle, BackColor = ColCard, Margin = SP(0, 2, 0, 8) };
             _txtHelperSrc.TextChanged += (s, e) =>
             {
+                CancelQuickTranslation();
+                if (_txtHelperDst != null) _txtHelperDst.Clear();
                 int n = _txtHelperSrc.Text.Length;
                 _lblHelperCharCount.Text = _isZh ? (n + " 字") : (n + " chars");
             };
@@ -2686,6 +2689,10 @@ namespace DocTranslatorAddIn
             var profileRef = GetProfileById(_activeProfileId);
             if (profileRef == null) { SetStatus(_isZh ? "请先配置翻译引擎" : "Please configure an engine first", true); return; }
 
+            // COM calls may re-enter the ribbon while document scanning is in progress.
+            var newCts = new CancellationTokenSource();
+            var ct = newCts.Token;
+            _cts = newCts;
             _running = true;
             _btnTransAll.Enabled = false;
             _btnTransSel.Enabled = false;
@@ -2698,6 +2705,7 @@ namespace DocTranslatorAddIn
 
                 try { _adapter.HandleSyncRpc("doc.checkWritable", null); }
                 catch (Exception wEx) { SetStatus(wEx.Message, true); return; }
+                ct.ThrowIfCancellationRequested();
 
                 string srcLang = SelectedLangCode(_cboSrcLang, true);
                 string tgtLang = SelectedLangCode(_cboTgtLang, false);
@@ -2739,15 +2747,11 @@ namespace DocTranslatorAddIn
                     if (raw != null) foreach (var o in raw) if (o is Dictionary<string, object>) units.Add((Dictionary<string, object>)o);
                 }
 
+                ct.ThrowIfCancellationRequested();
                 if (units.Count == 0) { SetStatus(_isZh ? "未检测到可翻译段落" : "No translatable paragraphs found", true); return; }
 
                 object glossaryEntries = RustCoreBridge.Invoke("parse_glossary", new Dictionary<string, object> { { "text", _glossaryText } });
                 string cfgHash = ComputeShortHash(GetStr(profile, "id") + "|" + pType + "|" + GetStr(profile, "model") + "|" + srcLang + "|" + tgtLang + "|" + _customPrompt + "|" + _glossaryText);
-
-                var newCts = new CancellationTokenSource();
-                var oldCts = Interlocked.Exchange(ref _cts, newCts);
-                if (oldCts != null) { try { oldCts.Dispose(); } catch { } }
-                var ct = newCts.Token;
 
                 _lastFailedUnits.Clear();
                 _failedUnitIds.Clear();
@@ -2983,6 +2987,10 @@ namespace DocTranslatorAddIn
                     SetStatus(summary, wasCanceled || failed > 0);
                 }
             }
+            catch (OperationCanceledException)
+            {
+                if (!_shuttingDown && !IsDisposed) SetStatus(_isZh ? "已中止翻译" : "Translation stopped", true);
+            }
             catch (Exception ex)
             {
                 DiagLog.Error("Translator", "StartTranslationAsync failed", ex);
@@ -3037,32 +3045,44 @@ namespace DocTranslatorAddIn
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
 
+        private void CancelQuickTranslation()
+        {
+            var pending = Interlocked.Exchange(ref _quickCts, null);
+            if (pending == null) return;
+            try { pending.Cancel(); } catch (ObjectDisposedException) { }
+            if (_shuttingDown || IsDisposed) return;
+            if (_btnQuickTr != null) _btnQuickTr.Enabled = true;
+            if (!_running && !_testBusy) SetStatus(_isZh ? "就绪" : "Ready");
+        }
+
         private async void QuickTranslateAsync()
         {
-            if (_quickBusy) return;
+            if (_quickCts != null || _shuttingDown) return;
             string src = _txtHelperSrc.Text.Trim();
             if (string.IsNullOrEmpty(src)) return;
             var profileRef = GetProfileById(_activeProfileId);
             if (profileRef == null) return;
             var profile = new Dictionary<string, object>(profileRef);
-            _quickBusy = true;
+            var pending = new CancellationTokenSource();
+            _quickCts = pending;
             if (_btnQuickTr != null) _btnQuickTr.Enabled = false;
             SetStatus(_isZh ? "划词翻译中..." : "Translating...");
             try
             {
                 object glossaryEntries = RustCoreBridge.Invoke("parse_glossary", new Dictionary<string, object> { { "text", _glossaryText } });
                 var matched = RustCoreBridge.Invoke("match_glossary", new Dictionary<string, object> { { "text", src }, { "entries", glossaryEntries } }) as IList;
-                string dst = await TranslateParagraphPipelineAsync(profile, src, SelectedLangCode(_cboSrcLang, true), SelectedLangCode(_cboTgtLang, false), false, matched, null, false, 1, 30000, CancellationToken.None);
-                if (IsDisposed) return;
+                string dst = await TranslateParagraphPipelineAsync(profile, src, SelectedLangCode(_cboSrcLang, true), SelectedLangCode(_cboTgtLang, false), false, matched, null, false, 1, 30000, pending.Token);
+                if (IsDisposed || _shuttingDown || _quickCts != pending) return;
                 _txtHelperDst.Text = dst;
                 if (_chkAutoCopy.Checked && !string.IsNullOrEmpty(dst)) { try { Clipboard.SetText(dst); } catch { } }
                 SetStatus(_isZh ? "划词翻译完成" : "Done");
             }
-            catch (Exception ex) { if (!IsDisposed) SetStatus(ex.Message, true); }
+            catch (Exception ex) { if (!IsDisposed && !_shuttingDown && _quickCts == pending) SetStatus(ex.Message, true); }
             finally
             {
-                _quickBusy = false;
-                if (!IsDisposed && _btnQuickTr != null) _btnQuickTr.Enabled = true;
+                if (Interlocked.CompareExchange(ref _quickCts, null, pending) == pending &&
+                    !IsDisposed && !_shuttingDown && _btnQuickTr != null) _btnQuickTr.Enabled = true;
+                pending.Dispose();
             }
         }
 
