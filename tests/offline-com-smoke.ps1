@@ -18,6 +18,7 @@ try {
     # supplies in-memory substitutes even when a real profile exists on this PC.
     $sources = @("OfficeComInterop", "RibbonIcons", "RustCoreBridge", "TranslatorPaneControl", "WordTranslateAdapter") |
         ForEach-Object { Join-Path $root "win-com\$_.cs" }
+    $sources += Join-Path $PSScriptRoot "OfflineServices.cs"
     $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     & $csc /nologo /platform:x64 /codepage:65001 "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll $sources (Join-Path $PSScriptRoot "OfflineComSmoke.cs")
     if ($LASTEXITCODE -ne 0) { throw "Offline COM smoke compilation failed" }

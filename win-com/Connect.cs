@@ -202,7 +202,7 @@ namespace DocTranslatorAddIn
                     {
                         bool cur = Convert.ToBoolean(entry.TaskPane.Visible);
                         entry.TaskPane.Visible = toggle ? !cur : true;
-                        return entry.Control;
+                        return toggle && cur ? null : entry.Control;
                     }
                     catch
                     {
@@ -255,8 +255,9 @@ namespace DocTranslatorAddIn
                     }
                 };
             }
-            if (toggle && _fallbackWindow.Visible) _fallbackWindow.Hide();
-            else { _fallbackWindow.Show(); _fallbackWindow.BringToFront(); }
+            if (toggle && _fallbackWindow.Visible) { _fallbackWindow.Hide(); return null; }
+            _fallbackWindow.Show();
+            _fallbackWindow.BringToFront();
             return _fallbackControl;
         }
 
@@ -344,7 +345,28 @@ namespace DocTranslatorAddIn
             }
         }
 
-        public void OnTogglePane(IRibbonControl c) { ShowPane(true); }
+        public void OnTogglePane(IRibbonControl c)
+        {
+            var pane = ShowPane(true);
+            if (pane == null || pane.IsDisposed || !pane.IsHandleCreated) return;
+            // Word restores focus to the document after processing the ribbon
+            // callback, even after a queued BeginInvoke. Wait for that handoff.
+            var timer = new System.Windows.Forms.Timer { Interval = 160 };
+            timer.Tick += (s, e) =>
+            {
+                timer.Stop();
+                timer.Dispose();
+                if (pane.IsDisposed || !pane.CanFocusInHost || pane.ContainsFocus || GetActiveControlOrNull() != pane) return;
+                if (pane.SelectNextControl(null, true, true, true, false) && pane.ActiveControl != null)
+                    pane.ActiveControl.Focus();
+            };
+            try
+            {
+                if (pane.InvokeRequired) pane.BeginInvoke(new Action(timer.Start));
+                else timer.Start();
+            }
+            catch (InvalidOperationException) { timer.Dispose(); } // Pane closed before its callback ran.
+        }
         public void OnTranslateAll(IRibbonControl c) { var ctrl = ShowPane(false); if (ctrl != null) ctrl.TriggerTranslate(false); }
         public void OnTranslateSelection(IRibbonControl c) { var ctrl = ShowPane(false); if (ctrl != null) ctrl.TriggerTranslate(true); }
         public void OnAbortTranslate(IRibbonControl c)
@@ -377,7 +399,8 @@ namespace DocTranslatorAddIn
                 MessageBox.Show("当前正在执行翻译任务，请先中止翻译后再还原文档。", "文档翻译", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            if (MessageBox.Show("确认一键清除当前文档中的所有译文并恢复原文？", "文档还原确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (MessageBox.Show("确认一键清除当前文档中的所有译文并恢复原文？", "文档还原确认",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             RunRibbonAction("一键文档还原", () => _adapter.HandleSyncRpc("doc.restoreOriginal", null));
         }
     }

@@ -120,8 +120,10 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 批量翻译在扫描前后核对活动文档，写入前再次核对文档、段落内容和中止状态。仅勾选「正文」会跳过表格。切换文档后，请先切回原文档再定位或重试失败段。若原文已修改，请用「翻译选中区域」重新扫描修改后的段落。过期的扫描结果和空白译文会记为失败，后续段落可继续处理。重试失败段时选择「直接替换原文」也需要确认。此检查针对文本，无法识别纯格式修改。
 
 - 在窗格中点击「中止翻译」或按 Esc 可停止当前批次。Windows COM 功能区的「中止全部翻译」作用于当前应用内所有文档窗格的批量任务。已经写入的段落需要单独撤销。
+- 从 Windows 功能区打开「翻译面板」后，可用 Tab 和 Shift+Tab 在窗格内前进、后退。从翻译按钮启动时，焦点转到「中止翻译」。结束时如果焦点还在那里，就回到发起按钮。Windows 的替换和还原确认默认取消，可按 Esc 退出。
 - 等待划词翻译时清空或修改原文，旧译文不会重新填入或自动复制。用划词助手替换选区时，请只选一个单元格内的文字。无法确认段落或单元格边界时，插件停止该次写入。
 - WPS JS 面板先读取设置，再处理功能区命令。两处存储的同一命令只执行一次，超过 30 秒的命令会被丢弃。面板启动时若宿主未提供文档标识，或活动文档已切换，请选中目标文档后在面板重新操作。功能区「文档还原」也会通过面板确认。
+- WPS 缺少 `DocID` 且每次都返回新文档对象时，面板会核对完整路径、原窗口及其所属文档。无法核实时会停止写入。关闭再打开文件后请重新扫描，即使文件路径没有变化。
 
 ### 运行测试
 
@@ -140,6 +142,8 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 .\tests\offline-com-smoke.ps1 -HostApp Word
 .\tests\offline-com-smoke.ps1 -HostApp WPS
 ```
+
+**嵌入窗格与 JSAPI 实测**请使用可丢弃的测试环境。Windows 64 位下运行 `.\tests\embedded-pane-smoke.ps1 -HostApp Both` 会临时注册独立测试插件，在私有桌面核对键盘导航、中止、定位与取消重试。Word 通过实际功能区按钮打开，Windows WPS 通过该按钮绑定的回调打开。Linux 或 macOS 可用 `python3 tests/prepare-wps-jsapi-smoke.py` 生成同名文档和独立测试插件。详见[宿主验收步骤](docs/host-tests.md)。
 
 安装了 Edge 和 `playwright-core` 时，可用 `node tests/pane-edge.cjs` 检查独立面板的键盘顺序和窄窗布局，也可在命令末尾指定构建后的 `dist/wps-js/DocTranslator_1.0.0/taskpane.html`。旧的 `tests/live-com-smoke.ps1` 还会检查已注册插件、尝试联网并改写当前用户的 DPAPI 配置文件，仅限使用可丢弃的测试配置。
 

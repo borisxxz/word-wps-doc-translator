@@ -435,12 +435,13 @@ describe('Batch cancellation', () => {
     const element = () => ({
       value: '', textContent: '', options: [{}, {}, {}, {}], style: {},
       classList: { toggle() {}, contains: () => false, add() {}, remove() {} },
+      focus() { document.activeElement = this; },
       setAttribute() {}, addEventListener(type, fn) { this[type] = fn; },
       appendChild(child) { this.lastChild = child; }, parentNode: { setAttribute() {} }
     });
     const get = id => nodes[id] || (nodes[id] = element());
     const document = {
-      getElementById: get, createElement: element, documentElement: {},
+      getElementById: get, createElement: element, documentElement: {}, hasFocus: () => true,
       querySelectorAll: () => [], querySelector: element,
       addEventListener: (type, fn) => { events[type] = fn; }
     };
@@ -482,7 +483,7 @@ describe('Batch cancellation', () => {
     };
     const script = require('node:fs').readFileSync(require.resolve('../core/ui/app.js'), 'utf8');
     require('node:vm').runInNewContext(script, { window, document, localStorage, navigator: window.navigator });
-    return { window, get, events, calls, localStorage, pluginStorage, pending, connectWps, resume: () => pending.shift().resolve() };
+    return { window, document, get, events, calls, localStorage, pluginStorage, pending, connectWps, resume: () => pending.shift().resolve() };
   }
 
   function fixture(side, actions) {
@@ -584,6 +585,86 @@ describe('Batch cancellation', () => {
     assert.ok(!p.calls.includes('http.request'));
     const scan = await bridge.call('doc.scanUnits', { body: true, tables: false, includeRuns: false });
     assert.equal(scan.units.length, 0);
+  });
+
+  it('recognizes fresh WPS wrappers without DocID only while the original document window is live', async () => {
+    const actions = [];
+    function open(side, hwnd) {
+      const doc = fixture(side, actions);
+      delete doc.DocID;
+      const win = { Hwnd: hwnd, Document: doc };
+      return { doc, win, close() { win.Hwnd = null; win.Document = null; } };
+    }
+    const a = open('A', 41), b = open('B', 42);
+    let active = a;
+    const app = {
+      get ActiveDocument() { return { ...active.doc, ActiveWindow: active.win }; },
+      get Selection() { return active.doc.selection; },
+      ActiveWindow: { ScrollIntoView() {} }
+    };
+    const bridge = panel().connectWps(app);
+    const scan = async () => (await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false })).units[0].id;
+    const write = unitId => bridge.call('doc.applyTranslation', {
+      unitId, payload: { translatedText: 'Fresh', placement: 'replace' }
+    });
+    const batch = {};
+    await bridge.call('doc.checkWritable', {}, batch);
+    const unitId = await scan();
+    active = b;
+    await assert.rejects(write(unitId), /Active document changed/);
+    await assert.rejects(bridge.call('doc.selectUnit', { unitId }), /Active document changed/);
+    active = a;
+    assert.equal((await bridge.call('doc.selectUnit', { unitId })).ok, true);
+    a.close();
+    active = open('A', 41); // A newly opened window can reuse a numeric handle.
+    await assert.rejects(write(unitId), /Active document changed/);
+    await assert.rejects(bridge.call('doc.beginUndoGroup', {}, batch), /Active document changed/);
+    assert.deepEqual(actions, ['select A']);
+    assert.equal((await write(await scan())).ok, true);
+    assert.equal(active.doc.contents(), 'Fresh\r\x07');
+    assert.equal(a.doc.contents(), 'Right A\r\x07');
+    assert.equal(b.doc.contents(), 'Right B\r\x07');
+  });
+
+  it('does not trust a path or an unverified handle when WPS supplies neither DocID nor a stable object', async () => {
+    const doc = fixture('A', []);
+    doc.DocID = 0;
+    for (const win of [null, { Hwnd: 0, Document: doc }, { Hwnd: 101 }, { Hwnd: 101, Document: fixture('B', []) }]) {
+      const bridge = panel().connectWps({ get ActiveDocument() { return { ...doc, ActiveWindow: win }; } });
+      await assert.rejects(bridge.call('doc.scanUnits', { body: false, tables: false }), /document/i);
+    }
+    for (const FullName of ['fixture.docx', 'relative/fixture.docx']) {
+      const win = { Hwnd: 42, Document: { FullName } };
+      const bridge = panel().connectWps({ get ActiveDocument() { return { ...doc, FullName, ActiveWindow: win }; } });
+      await assert.rejects(bridge.call('doc.scanUnits', { body: false, tables: false }), /document/i);
+    }
+  });
+
+  it('blocks old units when the host reuses a window but invalidates the old document', async () => {
+    const actions = [];
+    const a = fixture('A', actions);
+    const win = { Hwnd: -42, Document: a };
+    let generation = 1;
+    const bridge = panel().connectWps({
+      get ActiveDocument() {
+        const opened = generation;
+        return {
+          ...a, ActiveWindow: win,
+          get DocID() { throw new Error('Unsupported'); },
+          get FullName() {
+            if (opened !== generation) throw new Error('Closed');
+            return a.FullName;
+          }
+        };
+      },
+      Selection: a.selection
+    });
+    const scan = await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false });
+    generation++;
+    await assert.rejects(bridge.call('doc.applyTranslation', {
+      unitId: scan.units[0].id, payload: { translatedText: 'Stale', placement: 'replace' }
+    }), /Active document changed/);
+    assert.deepEqual(actions, []);
   });
 
   it('expires previous WPS paragraph ids even if the replacement scan is interrupted', async () => {
@@ -731,6 +812,80 @@ describe('Batch cancellation', () => {
     assert.equal(p.get('txtHelperDst').value, '');
     assert.equal(p.get('btnQuickTranslate').disabled, false);
     assert.equal(p.get('statusText').textContent, '就绪');
+  });
+
+  it('returns focus from Abort to the starting button without taking it back from another control', async () => {
+    for (const start of ['btnTranslateAll', 'btnTranslateSel']) {
+      for (const move of [false, true]) {
+        const p = panel('http.request');
+        await tick();
+        const trigger = p.get(start);
+        trigger.focus();
+        trigger.onclick();
+        await tick();
+        assert.equal(p.document.activeElement, p.get('btnAbort'));
+        if (move) p.get('selSrcLang').focus();
+        p.events.keydown({ key: 'Escape' });
+        p.resume();
+        await tick();
+        assert.equal(p.document.activeElement, move ? p.get('selSrcLang') : trigger);
+        assert.ok(!p.calls.includes('doc.applyTranslation'));
+      }
+    }
+  });
+
+  it('keeps a failed selection focused when a replacement retry is cancelled', async () => {
+    const p = panel('doc.applyTranslation');
+    await tick();
+    p.get('btnTranslateSel').focus();
+    p.get('btnTranslateSel').onclick();
+    await tick();
+    p.pending.shift().resolve({ ok: false });
+    await tick();
+    const retry = p.get('btnRetryFailed');
+    retry.focus();
+    p.get('selPlacement').value = 'replace';
+    let confirmations = 0;
+    p.window.confirm = () => { confirmations++; return false; };
+    const before = p.calls.slice();
+    retry.onclick();
+    await tick();
+    assert.equal(confirmations, 1);
+    assert.deepEqual(p.calls, before);
+    assert.equal(p.document.activeElement, retry);
+    assert.equal(p.get('failedLogBox').style.display, 'flex');
+  });
+
+  it('does not refocus an inactive pane when a request finishes', async () => {
+    const p = panel('http.request');
+    await tick();
+    const trigger = p.get('btnTranslateAll');
+    trigger.focus();
+    trigger.onclick();
+    await tick();
+    p.document.hasFocus = () => false;
+    trigger.focus = () => assert.fail('another document has focus');
+    p.resume();
+    await tick();
+    assert.equal(trigger.disabled, false);
+  });
+
+  it('returns focus to an available translation button when a successful retry disappears', async () => {
+    const p = panel('doc.applyTranslation');
+    await tick();
+    p.get('btnTranslateAll').onclick();
+    await tick();
+    p.pending.shift().resolve({ ok: false });
+    await tick();
+    const retry = p.get('btnRetryFailed');
+    retry.focus();
+    retry.onclick();
+    await tick();
+    assert.equal(p.document.activeElement, p.get('btnAbort'));
+    p.resume();
+    await tick();
+    assert.equal(retry.style.display, 'none');
+    assert.equal(p.document.activeElement, p.get('btnTranslateAll'));
   });
 
   it('keeps the new helper request, clipboard and document batch independent of a cleared request', async () => {

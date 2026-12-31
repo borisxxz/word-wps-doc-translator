@@ -29,6 +29,14 @@
     } catch (e) { return ''; }
   }
 
+  function windowId(win, path) {
+    try {
+      var handle = String(win.Hwnd || '');
+      if (/^-?[1-9]\d*$/.test(handle) && String(win.Document.FullName) === path) return handle;
+    } catch (e) { }
+    return '';
+  }
+
   function identifyDocument(doc) {
     var full = '';
     try { full = String(doc.FullName || ''); } catch (e) { }
@@ -36,15 +44,34 @@
       try { full = String(doc.Name || ''); } catch (e) { }
     }
     var id = documentId(doc);
-    return { key: full + '|' + id, fallback: id ? null : doc };
+    var identity = { path: full, id: id };
+    if (!id) {
+      identity.doc = doc;
+      // Linux WPS can return a new JS wrapper on every ActiveDocument read.
+      // Retain the actual owning window so it can be checked again after close.
+      if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(full)) {
+        try { identity.win = doc.ActiveWindow; } catch (e) { }
+        identity.handle = windowId(identity.win, full);
+      }
+    }
+    return identity;
   }
 
   function ensureSameDoc(doc, expected) {
     if (!expected) return;
-    // Some WPS hosts omit DocID. A name alone also matches a reopened file.
-    if (identifyDocument(doc).key !== expected.key || (expected.fallback && doc !== expected.fallback)) {
-      throw new Error('活动文档已切换，请切回原文档后重试。 / Active document changed. Switch back and retry.');
+    var current = identifyDocument(doc);
+    if (current.path === expected.path && current.id === expected.id) {
+      if (expected.id || expected.doc === doc) return;
+      // A reopened file can reuse both the path and the numeric window handle.
+      // Check the original document and window, not just the new wrappers.
+      if (expected.handle && current.handle === expected.handle) {
+        try {
+          if (String(expected.doc.FullName) === expected.path &&
+              windowId(expected.win, expected.path) === expected.handle) return;
+        } catch (e) { }
+      }
     }
+    throw new Error('活动文档已切换或无法确认原窗口，请切回原文档或重新扫描。 / Active document changed or could not be verified. Switch back or rescan.');
   }
 
   function checkBatch(batch) {

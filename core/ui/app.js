@@ -602,15 +602,27 @@
     });
   }
 
-  function setRunningUI(isRunning) {
+  function setRunningUI(isRunning, trigger) {
+    var active = document.activeElement;
+    var abort = $('btnAbort');
+    var retry = $('btnRetryFailed');
+    var hasFailures = state.lastFailedUnits.length > 0;
     state.running = isRunning;
     if (!isRunning) state.batch = null;
     $('btnTranslateAll').disabled = isRunning;
     $('btnTranslateSel').disabled = isRunning;
-    $('runControlsRow').style.display = (isRunning || state.lastFailedUnits.length > 0) ? 'grid' : 'none';
-    $('btnAbort').style.display = isRunning ? 'inline-flex' : 'none';
-    $('btnRetryFailed').style.display = (!isRunning && state.lastFailedUnits.length > 0) ? 'inline-flex' : 'none';
-    $('failedLogBox').style.display = (!isRunning && state.lastFailedUnits.length > 0) ? 'flex' : 'none';
+    $('runControlsRow').style.display = (isRunning || hasFailures) ? 'grid' : 'none';
+    abort.style.display = isRunning ? 'inline-flex' : 'none';
+    retry.style.display = (!isRunning && hasFailures) ? 'inline-flex' : 'none';
+    $('failedLogBox').style.display = (!isRunning && hasFailures) ? 'flex' : 'none';
+
+    // Don't move focus back from another pane or document.
+    if (!document.hasFocus()) return;
+    if (isRunning && active === trigger) abort.focus();
+    if (!isRunning && active === abort) {
+      var target = trigger === retry && !hasFailures ? $('btnTranslateAll') : trigger;
+      target.focus();
+    }
   }
 
   function abortTranslation() {
@@ -653,9 +665,10 @@
       state.lastFailedUnits = [];
       $('failedLogBox').innerHTML = '';
     }
+    var trigger = retryUnits ? $('btnRetryFailed') : $(selectionOnly ? 'btnTranslateSel' : 'btnTranslateAll');
     var batch = { aborted: false, runner: null };
     state.batch = batch;
-    setRunningUI(true);
+    setRunningUI(true, trigger);
     setStatus(i18n.t('statusScanning'));
 
     var t0 = Date.now();
@@ -756,7 +769,7 @@
     }).then(function () {
       if (undoOpened) return bridge.call('doc.endUndoGroup', {}).catch(function () {});
     }).then(function () {
-      setRunningUI(false);
+      setRunningUI(false, trigger);
     });
   }
 

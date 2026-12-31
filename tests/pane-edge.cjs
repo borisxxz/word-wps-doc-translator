@@ -34,6 +34,39 @@ async function checkTranslationKeys(page, lang) {
   assert.equal(await page.evaluate(() => document.activeElement.id), 'btnExportBilingual');
 }
 
+async function checkAbortFocus(page) {
+  await page.evaluate(() => {
+    const range = { Text: 'Example text', Start: 0, End: 12, StoryType: 1, get Duplicate() { return this; } };
+    window.Application = {
+      ActiveDocument: { DocID: 1, Name: 'fixture.docx', Bookmarks: { Count: 0 } },
+      Selection: { Paragraphs: { Count: 1, Item: () => ({ Range: range }) } }
+    };
+    document.getElementById('chkPreserveInline').checked = false;
+    window.pendingRequests = [];
+    window.fetch = (url, opts) => new Promise(resolve => {
+      window.pendingRequests.push({
+        signal: opts.signal,
+        reply: () => resolve(new Response(JSON.stringify([{ translations: [{ text: 'Late' }] }])))
+      });
+    });
+  });
+  for (const move of [false, true]) {
+    await page.locator('#btnTranslateSel').press('Enter');
+    await page.waitForFunction(() => window.pendingRequests.length > 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'btnAbort');
+    if (move) await page.keyboard.press('Tab');
+    await page.keyboard.press('Escape');
+    const cancelled = await page.evaluate(() => {
+      const requests = window.pendingRequests.splice(0);
+      requests.forEach(r => r.reply());
+      return requests.every(r => r.signal.aborted);
+    });
+    assert.equal(cancelled, true);
+    await page.waitForFunction(() => !document.getElementById('btnTranslateSel').disabled);
+    assert.equal(await page.evaluate(() => document.activeElement.id), move ? 'btnViewBilingual' : 'btnTranslateSel');
+  }
+}
+
 async function check() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -76,10 +109,11 @@ async function check() {
         await page.keyboard.press('Home');
       }
     }
+    await checkAbortFocus(page);
     await page.click('#btnGoConfig');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'selEditProfile');
     assert.deepEqual(errors, []);
-    console.log('PASS: 40 pane/locale/width combinations, keyboard order, restore cancellation, offline resources');
+    console.log('PASS: 40 pane/locale/width combinations, keyboard order, restore cancellation, Esc focus, offline resources');
   } finally {
     await browser.close();
   }

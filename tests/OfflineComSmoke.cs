@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -12,36 +11,6 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 using DocTranslatorAddIn;
 using Payload = System.Collections.Generic.Dictionary<string, object>;
-
-// Compile only via offline-com-smoke.ps1. Do not load the user's add-in or its settings.
-namespace DocTranslatorAddIn
-{
-    internal enum SecretLoadStatus { Missing, CorruptOrUnreadable, RecoveredFromBackup }
-    internal static class SecretStore
-    {
-        public static object Load() { return null; }
-        public static object TryLoad(out SecretLoadStatus status) { status = SecretLoadStatus.Missing; return null; }
-        public static void Save(object value) { }
-    }
-    internal static class DiagLog
-    {
-        public static void Info(string area, string message) { }
-        public static void Warn(string area, string message) { Console.WriteLine("  " + message); }
-        public static void Error(string area, string message, Exception ex = null) { Console.WriteLine("  " + message + " " + (ex == null ? "" : ex.Message)); }
-        public static void OpenLogFolder() { throw new NotSupportedException(); }
-    }
-    internal static class NativeHttpProxy
-    {
-        // Deliberately ignore cancellation. Tests decide exactly when a stale reply arrives.
-        public static readonly ConcurrentQueue<TaskCompletionSource<Payload>> Pending = new ConcurrentQueue<TaskCompletionSource<Payload>>();
-        public static Task<Payload> SendAsync(Payload request, CancellationToken token, int timeout)
-        {
-            var reply = new TaskCompletionSource<Payload>();
-            Pending.Enqueue(reply);
-            return reply.Task;
-        }
-    }
-}
 
 // Only intercept the timing of two calls. Documents, selections, ranges, tables
 // and undo records are real COM objects in a new hidden automation instance.

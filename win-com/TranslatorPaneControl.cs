@@ -2693,6 +2693,21 @@ namespace DocTranslatorAddIn
             return tcs.Task;
         }
 
+        [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+
+        internal bool CanFocusInHost
+        {
+            get
+            {
+                if (!CanFocus) return false;
+                // The WPS frame can belong to a different process. GetActiveWindow
+                // only knows the calling thread, and a private desktop may have no foreground.
+                IntPtr frame = GetForegroundWindow();
+                return frame == IntPtr.Zero || IsChild(frame, Handle);
+            }
+        }
+
         private async void StartTranslationAsync(bool selectionOnly, List<Dictionary<string, object>> retryUnits)
         {
             if (_running || _shuttingDown || _adapter == null) return;
@@ -2704,8 +2719,9 @@ namespace DocTranslatorAddIn
             var ct = newCts.Token;
             _cts = newCts;
             _running = true;
-            _btnTransAll.Enabled = false;
-            _btnTransSel.Enabled = false;
+            var trigger = retryUnits != null ? _btnRetryFailed : (selectionOnly ? _btnTransSel : _btnTransAll);
+            bool fromButton = trigger.Focused;
+            bool keepProgress = _pnlProgress.Visible;
 
             bool undoGroupOpened = false;
             try
@@ -2725,7 +2741,8 @@ namespace DocTranslatorAddIn
                     string warn = _isZh
                         ? "当前插入位置为「直接替换原文」，将覆盖原段落且无法一键还原（仍支持 Ctrl+Z 撤销）。是否继续？"
                         : "Placement is Replace Original (cannot one-click restore, though Ctrl+Z works). Continue?";
-                    if (MessageBox.Show(warn, _isZh ? "确认替换原文" : "Confirm Replace", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                    if (MessageBox.Show(this, warn, _isZh ? "确认替换原文" : "Confirm Replace",
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                         return;
                 }
 
@@ -2739,6 +2756,12 @@ namespace DocTranslatorAddIn
                 int concurrency = (int)_numConcurrency.Value;
                 int ctxWin = IsLlmProvider(pType) ? (int)_numContextWin.Value : 0;
                 SavePrefsSilently();
+
+                _pnlProgress.Visible = true;
+                _btnAbort.Visible = true;
+                if (trigger.Focused) _btnAbort.Focus();
+                _btnTransAll.Enabled = false;
+                _btnTransSel.Enabled = false;
 
                 List<Dictionary<string, object>> units;
                 if (retryUnits != null) units = retryUnits;
@@ -2767,8 +2790,7 @@ namespace DocTranslatorAddIn
                 _failedUnitIds.Clear();
                 _lstFailed.Items.Clear();
                 _lstFailed.Visible = false;
-                _pnlProgress.Visible = true;
-                _btnAbort.Visible = true;
+                keepProgress = true;
                 _btnRetryFailed.Visible = false;
                 _progBar.Maximum = units.Count;
                 _progBar.Value = 0;
@@ -2780,6 +2802,11 @@ namespace DocTranslatorAddIn
                     undoGroupOpened = true;
                 }
                 catch { }
+
+                // Reading inline font properties can return focus to Word while
+                // scanning. Recover only in the same, still active host window.
+                if (fromButton && !ContainsFocus && _btnAbort.CanFocus && CanFocusInHost)
+                    _btnAbort.Focus();
 
                 int done = 0, translated = 0, skipped = 0, failed = 0, cacheHits = 0;
                 var runSw = Stopwatch.StartNew();
@@ -2988,7 +3015,6 @@ namespace DocTranslatorAddIn
                 bool wasCanceled = ct.IsCancellationRequested;
                 if (!_shuttingDown && !IsDisposed && IsHandleCreated)
                 {
-                    _btnAbort.Visible = false;
                     _btnRetryFailed.Visible = _lastFailedUnits.Count > 0;
                     _lstFailed.Visible = _lstFailed.Items.Count > 0;
                     string summary = wasCanceled
@@ -3016,7 +3042,10 @@ namespace DocTranslatorAddIn
                 {
                     _btnTransAll.Enabled = true;
                     _btnTransSel.Enabled = true;
+                    // Respect a user who moved to another control or document while waiting.
+                    if (_btnAbort.Focused) (trigger.Visible ? trigger : _btnTransAll).Focus();
                     _btnAbort.Visible = false;
+                    if (!keepProgress) _pnlProgress.Visible = false;
                 }
             }
         }
@@ -3180,7 +3209,8 @@ namespace DocTranslatorAddIn
             if (_adapter == null) return;
             if (_running) { SetStatus(_isZh ? "翻译进行中，请先中止后再还原" : "Abort translation before restoring", true); return; }
             string prompt = _isZh ? "确认一键清除当前文档中的所有译文并恢复原文？\r\n（支持 Ctrl+Z 撤销）" : "Remove all translated paragraphs and restore original document?";
-            if (MessageBox.Show(prompt, _isZh ? "确认文档还原" : "Confirm Restore", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (MessageBox.Show(this, prompt, _isZh ? "确认文档还原" : "Confirm Restore",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return;
             try
             {
