@@ -1,5 +1,5 @@
 // Optional offline UI smoke test. Requires playwright-core and Microsoft Edge.
-// Run node tests/pane-edge.cjs [path/to/built/core/ui/index.html].
+// Run node tests/pane-edge.cjs [path/to/built/taskpane.html].
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -67,11 +67,80 @@ async function checkAbortFocus(page) {
   }
 }
 
+async function checkPendingSelection(page, entry) {
+  // The source page normally runs in demo mode. The built task pane must
+  // load its own adapter, so a packaging omission is a test failure.
+  if (path.basename(entry) === 'index.html') {
+    await page.addInitScript({ path: path.join(__dirname, '../wps-js/wps-translate-adapter.js') });
+    await page.reload();
+  }
+  await page.waitForFunction(() => document.querySelector('#selActiveProfile')?.options.length > 0);
+  assert.equal(await page.locator('#hostBadge').textContent(), 'WPS JSAPI');
+  assert.equal(await page.locator('#cfgProxyToken').getAttribute('placeholder'), 'PROXY_TOKEN');
+  await page.setViewportSize({ width: 460, height: 760 });
+  for (const proxy of [false, true]) {
+    await page.evaluate(useProxy => {
+      const requests = [], writes = [];
+      const paragraphs = ['First paragraph', 'Second paragraph', 'Third paragraph'].map(source => ({
+        Range: {
+          Start: 0, End: source.length, StoryType: 1,
+          get Text() { return source; },
+          set Text(value) { writes.push([window.Application.ActiveDocument.DocID, source, value.trim()]); },
+          get Duplicate() { return Object.create(this); },
+          SetRange(start, end) { this.Start = start; this.End = end; }
+        }
+      }));
+      const original = { DocID: 1, FullName: '/A/fixture.docx', Bookmarks: { Count: 0 } };
+      window.Application = {
+        ActiveDocument: original,
+        Selection: { Paragraphs: { Count: paragraphs.length, Item: index => paragraphs[index - 1] } }
+      };
+      window.probe = { requests, writes, original };
+      document.getElementById('chkPreserveInline').checked = false;
+      document.getElementById('inpConcurrency').value = '1';
+      document.getElementById('cfgCorsProxy').value = useProxy ? 'https://proxy.invalid/' : '';
+      document.getElementById('cfgProxyToken').value = 'fixture-token';
+      window.fetch = async (url, opts) => {
+        const proxied = url === 'https://proxy.invalid/';
+        requests.push({ proxied, token: opts.headers['X-Proxy-Token'] || '' });
+        if (requests.length === 1) await new Promise(resolve => { window.probe.reply = resolve; });
+        const body = JSON.stringify([{ translations: [{ text: 'Translated' }] }]);
+        return new Response(proxied ? JSON.stringify({ status: 200, body }) : body);
+      };
+    }, proxy);
+    await page.locator('#btnTranslateSel').press('Enter');
+    await page.waitForFunction(() => window.probe.reply);
+    await page.evaluate(reopen => {
+      window.Application.ActiveDocument = { DocID: 2, FullName: reopen ? '/A/fixture.docx' : '/B/fixture.docx' };
+      window.probe.reply();
+    }, proxy);
+    await page.waitForFunction(() => !document.getElementById('btnTranslateSel').disabled);
+    const failed = page.locator('#failedLogBox .fail-item');
+    const expected = { proxied: proxy, token: proxy ? 'fixture-token' : '' };
+    assert.equal(await failed.count(), 3);
+    assert.deepEqual(await page.evaluate(() => window.probe.requests), [expected]);
+    assert.deepEqual(await page.evaluate(() => window.probe.writes), []);
+    await page.locator('#btnRetryFailed').press('Enter');
+    await page.waitForFunction(() => !document.getElementById('btnTranslateSel').disabled);
+    assert.equal(await failed.count(), 3);
+    assert.deepEqual(await page.evaluate(() => window.probe.requests), [expected]);
+    if (proxy) continue; // The original was closed. Its old selection must remain unavailable.
+    await page.evaluate(() => { window.Application.ActiveDocument = window.probe.original; });
+    await page.locator('#btnRetryFailed').press('Enter');
+    await page.waitForFunction(() => !document.getElementById('btnTranslateSel').disabled);
+    assert.equal(await failed.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.probe.requests), Array(4).fill(expected));
+    assert.deepEqual(await page.evaluate(() => window.probe.writes),
+      ['First paragraph', 'Second paragraph', 'Third paragraph'].map(source => [1, source, 'Translated']));
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'btnTranslateAll');
+  }
+}
+
 async function check() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
     const errors = [];
-    const page = await browser.newPage({ reducedMotion: 'reduce' });
+    const page = await browser.newPage({ reducedMotion: 'reduce', offline: true });
     page.on('pageerror', e => errors.push(e.message));
     page.on('requestfailed', r => errors.push(r.url()));
     await page.route(/^https?:/, r => r.abort());
@@ -110,10 +179,11 @@ async function check() {
       }
     }
     await checkAbortFocus(page);
+    await checkPendingSelection(page, entry);
     await page.click('#btnGoConfig');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'selEditProfile');
     assert.deepEqual(errors, []);
-    console.log('PASS: 40 pane/locale/width combinations, keyboard order, restore cancellation, Esc focus, offline resources');
+    console.log('PASS: 40 pane/locale/width combinations, keyboard, restore cancellation, Esc focus, pending WPS requests, proxy and manual retry offline');
   } finally {
     await browser.close();
   }

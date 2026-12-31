@@ -81,6 +81,22 @@
 
   function checkBatch(batch) {
     if (batch && batch.aborted) throw new Error('已中止翻译 / Translation cancelled');
+    if (batch && batch.documentError) throw batch.documentError;
+  }
+
+  function getBatchDoc(batch, target) {
+    checkBatch(batch);
+    try {
+      var ctx = getActiveDoc();
+      ensureSameDoc(ctx.doc, target || (batch && batch.target));
+    } catch (err) {
+      // Returning to A must not revive in-flight replies after the batch
+      // already observed B. An explicit retry gets a new batch.
+      if (batch && batch.target) batch.documentError = err;
+      throw err;
+    }
+    checkBatch(batch);
+    return ctx;
   }
 
   function checkWritable(app, doc) {
@@ -111,6 +127,17 @@
   function ensureWritableDoc(app, doc) {
     var res = checkWritable(app, doc);
     if (!res.ok) throw new Error(res.reason);
+  }
+
+  function checkBatchRequest(batch) {
+    var ctx = getBatchDoc(batch);
+    ensureWritableDoc(ctx.app, ctx.doc);
+    // Host property reads may dispatch events. Verify the live document and
+    // the completed scan again before the bridge sends any text.
+    getBatchDoc(batch);
+    if (!batch || !batch.target || !scannedDocument || batch.generation !== scanGeneration) {
+      throw new Error('扫描已过期，请重试。 / Scan expired. Please retry.');
+    }
   }
 
   function withDocBatch(app, doc, undoLabel, fn) {
@@ -496,17 +523,16 @@
       unitMap = Object.create(null);
       scannedDocument = null;
     }
-    var ctx = getActiveDoc();
+    var ctx = getBatchDoc(batch);
     var app = ctx.app;
     var doc = ctx.doc;
-    checkBatch(batch);
-    if (batch) ensureSameDoc(doc, batch.target);
 
     if (method === 'doc.checkWritable') {
-      if (batch) batch.target = identifyDocument(doc);
+      if (batch && !batch.target) batch.target = identifyDocument(doc);
       if (params.retryUnitId) {
         ensureSameDoc(doc, scannedDocument);
         if (!unitMap[params.retryUnitId]) throw new Error('段落已失效，请重新扫描。 / Paragraph expired. Rescan the document.');
+        if (batch) batch.generation = scanGeneration;
       }
       return checkWritable(app, doc);
     }
@@ -526,11 +552,11 @@
       var nextMap = Object.create(null);
       var target = identifyDocument(doc);
       function finishScan() {
-        ensureSameDoc(getActiveDoc().doc, target);
-        checkBatch(batch);
+        getBatchDoc(batch, target);
         if (generation !== scanGeneration) throw new Error('扫描已过期，请重试。 / Scan expired. Please retry.');
         unitMap = nextMap;
         scannedDocument = target;
+        if (batch) batch.generation = generation;
         return { units: units };
       }
       var trList = getBookmarks(doc, TR_PREFIX).map(function (b) {
@@ -569,8 +595,7 @@
 
       if (params.selectionOnly) {
         var selection = app.Selection;
-        ensureSameDoc(getActiveDoc().doc, target);
-        checkBatch(batch);
+        getBatchDoc(batch, target);
         for (var sp = 1; sp <= selection.Paragraphs.Count; sp++)
           pushUnit('sel_' + sp, 'selection', '选区 P' + sp, selection.Paragraphs.Item(sp).Range);
         return finishScan();
@@ -700,8 +725,7 @@
               Number(origRng.Start) !== origStart || Number(origRng.End) !== origEnd) {
             throw new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
           }
-          ensureSameDoc(getActiveDoc().doc, scannedDocument);
-          checkBatch(batch);
+          getBatchDoc(batch, scannedDocument);
         }
 
         if (pl.placement === 'replace') {
@@ -883,6 +907,7 @@
 
   root.WpsTranslateHost = {
     invoke: invoke,
+    checkBatchRequest: checkBatchRequest,
     activeDocumentId: function () { return documentId(getActiveDoc().doc); }
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

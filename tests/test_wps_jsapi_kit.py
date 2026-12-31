@@ -39,6 +39,7 @@ class WpsJsapiKit(unittest.TestCase):
         with ZipFile(self.kit) as archive:
             self.assertEqual(set(archive.namelist()), {
                 "__main__.py", "README.md", "wps-js/wps-translate-adapter.js", "tests/wps-jsapi-smoke.js",
+                "core/src/bridge/host-bridge.js",
             })
             self.assertIsNone(archive.testzip())
             archive.extractall(self.root / "unpacked")
@@ -68,7 +69,8 @@ class WpsJsapiKit(unittest.TestCase):
                              ["TestNative", "TestWithoutDocID"])
             payload = (plugin / "test.js").read_text(encoding="utf-8")
             self.assertIn("var fixtureRoot = " + json.dumps(lab.as_posix()) + ";", payload)
-            self.assertIn((TESTS.parent / "wps-js/wps-translate-adapter.js").read_text(encoding="utf-8"), payload)
+            for name in ("wps-js/wps-translate-adapter.js", "core/src/bridge/host-bridge.js", "tests/wps-jsapi-smoke.js"):
+                self.assertIn((TESTS.parent / name).read_text(encoding="utf-8"), payload)
 
     def test_no_overwrite(self):
         self.kit.write_bytes(b"keep existing file")

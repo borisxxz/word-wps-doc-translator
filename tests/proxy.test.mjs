@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import Bridge from '../core/src/bridge/host-bridge.js';
 import { isPrivateOrBlockedIp, createProxyServer } from '../wps-js/proxy.mjs';
 
 test('SSRF IP filter blocks IPv4 private, CGNAT, cloud metadata, IPv6 ULA/link-local & IPv4-mapped IPv6', () => {
@@ -52,6 +53,53 @@ function httpJson(port, path, method, headers, body) {
     req.end();
   });
 }
+
+test('the HTTP bridge authenticates only to the local proxy and refuses token redirects', async t => {
+  async function listen(server) {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    t.after(() => new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }));
+    return 'http://127.0.0.1:' + server.address().port;
+  }
+
+  const received = [];
+  const service = await listen(http.createServer((req, res) => {
+    received.push([req.url, req.headers['x-proxy-token']]);
+    req.resume();
+    if (req.url === '/redirect') res.writeHead(307, { Location: '/unexpected' });
+    res.end('{"text":"synthetic"}');
+  }));
+
+  // The proxy reads its port list on import. Use an isolated module instance
+  // so the only permitted local destination is this test's ephemeral port.
+  const saved = process.env.ALLOW_LOCAL_PORTS;
+  let local;
+  try {
+    process.env.ALLOW_LOCAL_PORTS = new URL(service).port;
+    local = await import('../wps-js/proxy.mjs?loopback');
+  } finally {
+    if (saved === undefined) delete process.env.ALLOW_LOCAL_PORTS;
+    else process.env.ALLOW_LOCAL_PORTS = saved;
+  }
+  const proxy = await listen(local.createProxyServer({ token: 'test-only' })) + '/proxy';
+  const bridge = Bridge.createBridge();
+  const send = (corsProxyUrl, corsProxyToken) => bridge.call('http.request', {
+    request: { url: service + '/translate', method: 'POST', body: 'example' },
+    corsProxyUrl, corsProxyToken, timeoutMs: 3000
+  });
+  assert.equal((await send(proxy, 'wrong')).status, 401);
+  assert.equal((await send(proxy, 'test-only')).status, 200);
+  assert.equal((await send('', 'test-only')).status, 200);
+  await assert.rejects(send(service + '/redirect', 'test-only'));
+  assert.deepEqual(received, [
+    ['/translate', undefined], ['/translate', undefined], ['/redirect', 'test-only']
+  ]);
+});
 
 test('Proxy server enforces /health, CORS origin allowlist, X-Proxy-Token & SSRF rejection', async () => {
   const srv = createProxyServer({ token: 'secret-tok-123' });

@@ -593,13 +593,13 @@
     refreshActiveEngineIndicators();
   }
 
-  function httpForward(httpReq, group) {
+  function httpForward(httpReq, group, batch) {
     return bridge.call('http.request', {
       group: group,
       request: httpReq,
       corsProxyUrl: state.corsProxyUrl,
-      proxyToken: state.proxyToken
-    });
+      corsProxyToken: state.proxyToken
+    }, batch);
   }
 
   function setRunningUI(isRunning, trigger) {
@@ -703,7 +703,7 @@
       }).then(function () {
         checkCancellation();
         var runner = Queue.createTranslationRunner({
-          httpRequest: function (request) { return httpForward(request, 'batch'); },
+          httpRequest: function (request) { return httpForward(request, 'batch', batch); },
           applyTranslation: function (unit, payload) {
             return bridge.call('doc.applyTranslation', { unitId: unit.id, payload: payload }, batch);
           }

@@ -53,6 +53,8 @@ python3 DtJsapiSmoke.zip --stage "$HOME"
 
 `--stage` 仅在测试账户中创建新的 `jsaddons`。已有插件目录或目录经过链接时，程序停止。使用输出路径下的 `A/fixture.docx`，依次验证「核对文档」和「屏蔽 DocID」，两轮之间关闭合成文档且不保存。
 
-`[BLOCKED]` 表示无法确认原窗口，已验证安全停止，未完成实机验收。`[PASS]` 要求在 B 活动和同路径重开 A 后拦截旧批次的写入、定位、重试和撤销组，重新扫描后仅更新 A 的右侧单元格。两轮结果需分别记录。
+`[BLOCKED]` 表示无法确认原窗口，已验证安全停止，未完成实机验收。每轮 `[PASS]` 都应记录模拟直连和模拟代理各 1 次，实际翻译服务请求 0 次。在 B 活动和同路径重开 A 后，分别拦截旧批次的后续请求、写入、定位、重试和撤销组。重新扫描后仅更新 A 的右侧单元格。
 
 开发机可用 `python3 tests/test_wps_jsapi_kit.py` 检查离线包、路径保护及生成的插件。该回归需要 Node 22 和 Python 3，使用模拟宿主，不会启动 WPS。
+
+另用 `node --test tests/translator-engine.test.js tests/proxy.test.mjs` 检查面板队列、长段分块、限流重试、并发回复和代理请求头。安装了 Edge 和 `playwright-core` 后，用 `node tests/pane-edge.cjs` 和 `node tests/pane-edge.cjs dist/wps-js/DocTranslator_1.0.0/taskpane.html` 分别验证源码和打包面板。浏览器测试使用合成选区和模拟请求，先核对切换后只发出第一段，再检查切回原文档可手动重试，同路径重开仍须重新扫描。

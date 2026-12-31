@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const plugin = readFileSync(process.argv[2], 'utf8');
 
 function host(options = {}) {
-  const messages = [], events = [], rejected = [], docs = [];
+  const messages = [], events = [], rejected = [], requests = [], docs = [];
   let active, generation = 0;
   const app = {
     Documents: {
@@ -50,16 +50,27 @@ function host(options = {}) {
   const load = sandbox.loadAdapter;
   sandbox.loadAdapter = (...args) => {
     const host = load(...args);
-    const invoke = host.invoke;
-    host.invoke = (method, ...params) => {
-      try { return invoke(method, ...params); }
+    function record(method, call) {
+      try { return call(); }
       catch (error) {
         if (/Active document changed/.test(error.message)) rejected.push(active.key + '/' + method);
         throw error;
       }
+    }
+    const { invoke, checkBatchRequest } = host;
+    host.invoke = (method, ...params) => record(method, () => invoke(method, ...params));
+    host.checkBatchRequest = batch => {
+      if (options.skipRequestCheck === active.key) return;
+      return record('checkBatchRequest', () => checkBatchRequest(batch));
     };
     return host;
   };
+  const create = sandbox.loadBridge;
+  sandbox.loadBridge = (host, fetch) => create(host, (url, options) => {
+    requests.push([active.key, url]);
+    assert.doesNotMatch(options.body, /fixture\.docx|private-id|765432[12]/);
+    return fetch(url, options);
+  });
   const pathFor = side => sandbox.fixtureRoot + '/' + side + '/fixture.docx';
   const collection = items => ({ Count: items.length, Item: index => items[index - 1] });
 
@@ -126,7 +137,7 @@ function host(options = {}) {
   if (!options.noHost) open('A');
   if (options.extra) open('B');
   return {
-    events, rejected,
+    events, rejected, requests,
     async run(mask) {
       const task = mask ? sandbox.TestWithoutDocID() : sandbox.TestNative();
       if (options.doubleClick) sandbox.TestNative();
@@ -150,10 +161,21 @@ for (const [name, options, mask, expected] of [
     const fixture = host(options);
     const message = await fixture.run(mask);
     assert.ok(message.startsWith('[PASS] ' + expected), message);
-    const stale = ['doc.applyTranslation', 'doc.selectUnit', 'doc.checkWritable', 'doc.beginUndoGroup'];
+    assert.match(message, /模拟请求 2 次/);
+    assert.deepEqual(fixture.requests, [['A1', 'https://service.invalid/'], ['A1', 'https://proxy.invalid/']]);
+    const stale = ['checkBatchRequest', 'doc.applyTranslation', 'doc.selectUnit', 'doc.checkWritable', 'doc.beginUndoGroup'];
     assert.deepEqual(fixture.rejected, ['B2', 'A3'].flatMap(key => stale.map(method => key + '/' + method)));
     assert.deepEqual(fixture.events, ['open A', 'open B', 'activate A', 'select A', 'close A',
       'open A', 'start', 'write A 2 Fresh', 'end']);
+  });
+}
+
+for (const key of ['B2', 'A3']) {
+  test('the kit detects an extra request even with no writes on ' + key, async () => {
+    const fixture = host({ skipRequestCheck: key });
+    assert.match(await fixture.run(false), /^\[FAIL\] Native[\s\S]*仍在发送旧批次的请求/);
+    assert.equal(fixture.requests.at(-1)[0], key);
+    assert.ok(!fixture.events.some(event => event.startsWith('write ')));
   });
 }
 
@@ -170,6 +192,7 @@ for (const [name, options, status] of [
     assert.match(message, /^\[BLOCKED\] Masked DocID=absent/);
     assert.ok(message.includes('Hwnd(doc/app)=' + status + '/number'), message);
     assert.deepEqual(fixture.events, ['open A']);
+    assert.deepEqual(fixture.requests, []);
     assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
   });
 }
@@ -178,6 +201,7 @@ test('native wrappers without usable identifiers stop before opening B', async (
   const fixture = host({ fresh: true, badId: true, noHandle: true });
   assert.match(await fixture.run(false), /^\[BLOCKED\] Native DocID=absent/);
   assert.deepEqual(fixture.events, ['open A']);
+  assert.deepEqual(fixture.requests, []);
   assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
 });
 

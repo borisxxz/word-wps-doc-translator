@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ADAPTER = "wps-js/wps-translate-adapter.js"
+BRIDGE = "core/src/bridge/host-bridge.js"
 SMOKE = "tests/wps-jsapi-smoke.js"
 SCRIPT = Path(__file__).resolve()
 ARCHIVE = getattr(__loader__, "archive", None)
@@ -30,6 +31,7 @@ def bundle(target):
         "__main__.py": SCRIPT.read_text(encoding="utf-8"),
         "README.md": source("docs/wps-jsapi-smoke.md"),
         ADAPTER: source(ADAPTER),
+        BRIDGE: source(BRIDGE),
         SMOKE: source(SMOKE),
     }
     with ZipFile(target, "x") as archive:
@@ -74,6 +76,7 @@ def fixture(folder, side):
 
 def prepare(parent):
     adapter = source(ADAPTER)
+    bridge = source(BRIDGE)
     smoke = source(SMOKE)
     lab = Path(tempfile.mkdtemp(prefix="dt-jsapi-", dir=parent)).resolve()
     for side in ("A", "B"):
@@ -92,11 +95,15 @@ def prepare(parent):
 </group></tab></tabs></ribbon></customUI>""", encoding="utf-8")
     (plugin / "index.html").write_text(
         '<!DOCTYPE html><meta charset="utf-8"><script src="test.js"></script>', encoding="utf-8")
-    # Load the unchanged adapter in the selected scope, never in the installed product.
+    # Use the unmodified adapter and bridge. Both fetch and window.fetch in
+    # the bridge scope refer to the in-memory transport supplied by the test.
     (plugin / "test.js").write_text(
         "var fixtureRoot = " + json.dumps(lab.as_posix()) + ";\n"
         "function loadAdapter(globalThis, window) {\n" + adapter +
-        "\nreturn globalThis.WpsTranslateHost;\n}\n" + smoke, encoding="utf-8")
+        "\nreturn globalThis.WpsTranslateHost;\n}\n"
+        "function loadBridge(host, fetch) {\n"
+        "var window = { WpsTranslateHost: host, fetch: fetch }, globalThis = window;\n" + bridge +
+        "\nreturn window.DocTranslatorBridge.createBridge();\n}\n" + smoke, encoding="utf-8")
     return lab
 
 

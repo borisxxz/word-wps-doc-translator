@@ -431,7 +431,7 @@ describe('Batch cancellation', () => {
   });
 
   function panel(pauseAt, pendingAction, storageAge = 0, documentId = 'one') {
-    const nodes = {}, events = {}, calls = [], pending = [];
+    const nodes = {}, events = {}, calls = [], pending = [], sent = [];
     const element = () => ({
       value: '', textContent: '', options: [{}, {}, {}, {}], style: {},
       classList: { toggle() {}, contains: () => false, add() {}, remove() {} },
@@ -447,7 +447,16 @@ describe('Batch cancellation', () => {
     };
     let hostBridge;
     function connectWps(application) {
-      const context = { Application: application };
+      const context = {
+        Application: application,
+        async fetch(url, opts) {
+          sent.push({ url, opts });
+          const reply = pauseAt === 'http.request' &&
+            await new Promise((resolve, reject) => pending.push({ resolve, reject }));
+          const result = reply || response('translated');
+          return { status: result.status, text: async () => result.body, json: async () => result };
+        }
+      };
       context.window = context;
       for (const path of ['../wps-js/wps-translate-adapter.js', '../core/src/bridge/host-bridge.js']) {
         require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve(path), 'utf8'), context);
@@ -459,6 +468,7 @@ describe('Batch cancellation', () => {
       on: (type, fn) => { events[type] = fn; },
       call: async (method, params, batch) => {
         calls.push(method);
+        if (hostBridge && method === 'http.request') return hostBridge.call(method, params, batch);
         if (method === pauseAt) {
           const reply = await new Promise((resolve, reject) => pending.push({ resolve, reject, params }));
           if (reply) return reply;
@@ -483,7 +493,7 @@ describe('Batch cancellation', () => {
     };
     const script = require('node:fs').readFileSync(require.resolve('../core/ui/app.js'), 'utf8');
     require('node:vm').runInNewContext(script, { window, document, localStorage, navigator: window.navigator });
-    return { window, document, get, events, calls, localStorage, pluginStorage, pending, connectWps, resume: () => pending.shift().resolve() };
+    return { window, document, get, events, calls, localStorage, pluginStorage, pending, sent, connectWps, resume: () => pending.shift().resolve() };
   }
 
   function fixture(side, actions) {
@@ -508,6 +518,174 @@ describe('Batch cancellation', () => {
       selection: { Paragraphs: paragraphs }, contents: () => text
     };
   }
+
+  async function pendingSelection(labels, concurrency = 1) {
+    const p = panel('http.request');
+    await tick();
+    const actions = [];
+    const a = fixture('A', actions);
+    const parts = labels.map(label => fixture(label, actions));
+    a.selection.Paragraphs = { Count: parts.length, Item: i => parts[i - 1].Paragraphs.Item(1) };
+    const app = {
+      ActiveDocument: a, Selection: a.selection, ActiveWindow: { ScrollIntoView() {} },
+      UndoRecord: { StartCustomRecord() { actions.push('start'); }, EndCustomRecord() { actions.push('end'); } }
+    };
+    const bridge = p.connectWps(app);
+    p.get('inpConcurrency').value = String(concurrency);
+    p.get('btnTranslateSel').onclick();
+    await tick();
+    assert.equal(p.sent.length, concurrency);
+    assert.equal(p.pending.length, concurrency);
+    return { p, app, a, actions, bridge };
+  }
+
+  for (const change of ['switch', 'close', 'reopen', 'read-only', 'rescan']) {
+    it('stops queued WPS requests and late writes after ' + change, async () => {
+      const { p, app, a, actions, bridge } = await pendingSelection(['first', 'second', 'third'], 2);
+      if (change === 'switch') app.ActiveDocument = fixture('B', actions);
+      if (change === 'close') app.ActiveDocument = null;
+      if (change === 'reopen') app.ActiveDocument = { ...fixture('A', actions), DocID: 'new' };
+      if (change === 'read-only') a.ReadOnly = true;
+      if (change === 'rescan') await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false });
+      p.pending.pop().resolve();
+      await tick();
+      p.resume();
+      await tick();
+      assert.equal(p.sent.length, 2, 'the third paragraph must never reach fetch');
+      assert.deepEqual(actions, ['start', 'end']);
+      assert.equal(p.get('btnTranslateSel').disabled, false);
+      assert.match(p.get('statusText').textContent, /失败 3 段/);
+      if (change === 'switch') {
+        app.ActiveDocument = a;
+        p.get('btnRetryFailed').onclick();
+        await tick();
+        assert.equal(p.pending.length, 2);
+        p.resume();
+        p.resume();
+        await tick();
+        p.resume();
+        await tick();
+        assert.equal(p.sent.length, 5);
+        assert.match(p.get('statusText').textContent, /已译 3 段/);
+        assert.deepEqual(actions.slice(0, 3), ['start', 'end', 'start']);
+        assert.deepEqual(actions.slice(3, -1).sort(), ['write first', 'write second', 'write third']);
+        assert.equal(actions.at(-1), 'end');
+      }
+    });
+  }
+
+  it('does not resume a rejected WPS batch when A becomes active before the last response', async () => {
+    const { p, app, a, actions } = await pendingSelection(['first', 'second'], 2);
+    app.ActiveDocument = fixture('B', actions);
+    p.resume();
+    await tick();
+    assert.equal(p.calls.filter(c => c === 'doc.applyTranslation').length, 1);
+    app.ActiveDocument = a;
+    p.resume();
+    await tick();
+    assert.deepEqual(actions, ['start', 'end']);
+    assert.match(p.get('statusText').textContent, /失败 2 段/);
+    p.get('btnRetryFailed').onclick();
+    await tick();
+    assert.equal(p.pending.length, 2);
+    p.resume();
+    p.resume();
+    await tick();
+    assert.match(p.get('statusText').textContent, /已译 2 段/);
+  });
+
+  it('rechecks the WPS document before the next chunk of a long paragraph', async () => {
+    const { p, app, actions } = await pendingSelection(['long sentence. '.repeat(220)]);
+    app.ActiveDocument = fixture('B', actions);
+    p.resume();
+    await tick();
+    assert.equal(p.sent.length, 1);
+    assert.equal(p.calls.includes('doc.applyTranslation'), false);
+    assert.match(p.get('failedLogBox').lastChild.textContent, /原文档/);
+    assert.deepEqual(actions, ['start', 'end']);
+  });
+
+  for (const change of [false, true]) {
+    it('rechecks WPS after 429 backoff with ' + (change ? 'B' : 'A') + ' active', { timeout: 5000 }, async () => {
+      const { p, app, actions, bridge } = await pendingSelection(['rate limited']);
+      // Wait for the queue to retry at the bridge, regardless of the jitter.
+      const retry = new Promise(resolve => {
+        const call = bridge.call;
+        bridge.call = (method, ...args) => {
+          if (method === 'http.request') resolve();
+          return call(method, ...args);
+        };
+      });
+      p.pending.shift().resolve({ status: 429, body: '' });
+      await tick();
+      assert.equal(p.get('btnTranslateSel').disabled, true);
+      if (change) app.ActiveDocument = fixture('B', actions);
+      await retry;
+      await tick();
+      assert.equal(p.sent.length, change ? 1 : 2);
+      if (change) {
+        assert.match(p.get('failedLogBox').lastChild.textContent, /原文档/);
+        assert.deepEqual(actions, ['start', 'end']);
+      } else {
+        p.resume();
+        await tick();
+        assert.deepEqual(actions, ['start', 'write rate limited', 'end']);
+      }
+    });
+  }
+
+  it('sends the WPS proxy token only in the proxy header and never serializes the batch', async () => {
+    const p = panel('http.request');
+    await tick();
+    const a = fixture('private-document-id', []);
+    const app = { ActiveDocument: a, Selection: fixture('Synthetic', []).selection };
+    p.connectWps(app);
+    p.get('cfgCorsProxy').value = 'https://proxy.invalid/';
+    p.get('cfgProxyToken').value = ' sample-token ';
+    p.get('btnTranslateSel').onclick();
+    await tick();
+    const [proxy] = p.sent;
+    assert.equal(proxy.url, 'https://proxy.invalid/');
+    assert.equal(proxy.opts.headers['X-Proxy-Token'], 'sample-token');
+    assert.equal(proxy.opts.redirect, 'error');
+    assert.doesNotMatch(proxy.opts.body, /sample-token|private-document-id|fixture\.docx/);
+    assert.deepEqual(JSON.parse(JSON.parse(proxy.opts.body).body), ['Right Synthetic']);
+    app.ActiveDocument = null;
+    p.resume();
+    await tick();
+    p.get('cfgCorsProxy').value = '';
+    p.get('btnTestApi').onclick();
+    await tick();
+    const direct = p.sent[1];
+    assert.notEqual(direct.url, proxy.url);
+    assert.doesNotMatch(JSON.stringify(direct), /sample-token|X-Proxy-Token|private-document-id/);
+    p.resume();
+    await tick();
+    assert.match(p.get('testResultBox').textContent, /连接成功/);
+  });
+
+  it('requires a current WPS scan for batch HTTP and leaves the helper independent', async () => {
+    const p = panel();
+    const a = fixture('A', []);
+    const app = { ActiveDocument: a, Selection: a.selection };
+    const bridge = p.connectWps(app);
+    const params = { group: 'batch', request: { url: 'https://service.invalid/' } };
+    const send = batch => bridge.call('http.request', params, batch);
+    const batch = {};
+    await assert.rejects(send(), /Scan expired/);
+    await bridge.call('doc.checkWritable', {}, batch);
+    await assert.rejects(send(batch), /Scan expired/);
+    await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false }, batch);
+    Object.defineProperty(a, 'ReadOnly', { get() { batch.aborted = true; return false; } });
+    await assert.rejects(send(batch), /Translation cancelled/);
+    assert.equal(p.sent.length, 0);
+    app.ActiveDocument = null;
+    p.get('txtHelperSrc').value = 'Independent text';
+    p.get('btnQuickTranslate').onclick();
+    await tick();
+    assert.equal(p.get('txtHelperDst').value, 'translated');
+    assert.equal(p.sent.length, 1);
+  });
 
   for (const phase of ['scan', 'response', 'write']) {
     for (const operation of ['abort', 'switch']) {

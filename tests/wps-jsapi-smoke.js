@@ -1,5 +1,5 @@
 // Used only by prepare-wps-jsapi-smoke.py in a disposable WPS profile.
-/* global fixtureRoot, loadAdapter */
+/* global fixtureRoot, loadAdapter, loadBridge */
 (function () {
   'use strict';
   let busy = false;
@@ -72,8 +72,8 @@
     const write = (unitId, text) => invoke('applyTranslation', {
       unitId, payload: { translatedText: text, placement: 'replace' }
     });
-    const reject = (operation, fn) => {
-      try { fn(); } catch (error) {
+    const reject = async (operation, fn) => {
+      try { await fn(); } catch (error) {
         if (identityError(error)) return;
         throw error;
       }
@@ -100,19 +100,43 @@
         '\n无法确认原窗口，扫描已停止。A 未变，B 未打开，写入 0 段。本轮未完成切换与重开验收。';
     }
     check(!unverified, '无法确认原窗口，扫描却返回了段落。');
-    const rejectOld = () => {
-      reject('写入', () => write(unitId, 'Late'));
-      reject('定位', () => invoke('selectUnit', { unitId }));
-      reject('重试', () => invoke('checkWritable', { retryUnitId: unitId }));
-      try { reject('撤销组', () => invoke('beginUndoGroup', {}, batch)); }
+    // Change the active document while a real bridge request is waiting for
+    // its in-memory response. Any subsequent fetch is a test failure.
+    async function checkPending(context, useProxy, changeDocument) {
+      let sent = 0;
+      // Keep the undo probe independent of a failed request's batch state.
+      const undoBatch = {};
+      check(invoke('checkWritable', {}, undoBatch).ok, '测试文档已无法编辑。');
+      const bridge = loadBridge(host, async () => {
+        check(++sent === 1, '文档变化后仍在发送旧批次的请求。');
+        await changeDocument();
+        return {
+          status: 200,
+          text: async () => 'Late',
+          json: async () => ({ status: 200, body: 'Late' })
+        };
+      });
+      const send = () => bridge.call('http.request', {
+        group: 'batch', request: { url: 'https://service.invalid/', body: 'Synthetic' },
+        corsProxyUrl: useProxy ? 'https://proxy.invalid/' : ''
+      }, context);
+      const reply = await send();
+      check(sent === 1 && reply.body === 'Late', '未收到预期的模拟回复。');
+      await reject('后续请求', send);
+      await reject('写入', () => write(unitId, reply.body));
+      await reject('定位', () => invoke('selectUnit', { unitId }));
+      await reject('重试', () => invoke('checkWritable', { retryUnitId: unitId }));
+      try { await reject('撤销组', () => invoke('beginUndoGroup', {}, undoBatch)); }
       finally { invoke('endUndoGroup'); }
-    };
+    }
 
     report.phase = '切到同名的 B';
-    const b = app.Documents.Open(bPath, false, false, false);
-    await active(bPath, 2);
-    check(pristine(b, 'B') && pristine(a, 'A'), '测试文档已变化，请重新生成 A 和 B。');
-    rejectOld();
+    let b;
+    await checkPending(batch, false, async () => {
+      b = app.Documents.Open(bPath, false, false, false);
+      await active(bPath, 2);
+      check(pristine(b, 'B') && pristine(a, 'A'), '测试文档已变化，请重新生成 A 和 B。');
+    });
     check(app.ActiveDocument.FullName === bPath && pristine(a, 'A') && pristine(b, 'B'), '切换后文档发生了变化。');
 
     report.phase = '切回 A 并定位';
@@ -122,13 +146,19 @@
     check(pristine(a, 'A') && pristine(b, 'B') && app.ActiveDocument.FullName === aPath,
       '文档状态已变化，已停止关闭 A。');
 
-    report.phase = '同路径重开 A';
-    a.Close(0);
-    await active(bPath, 1);
-    const reopened = app.Documents.Open(aPath, false, false, false);
-    await active(aPath, 2);
-    check(pristine(reopened, 'A') && pristine(b, 'B'), '重开后文档与测试样本不符。');
-    rejectOld();
+    report.phase = '重试期间同路径重开 A';
+    const retry = {};
+    check(invoke('checkWritable', { retryUnitId: unitId }, retry).ok, '切回 A 后无法重试。');
+    let reopened;
+    await checkPending(retry, true, async () => {
+      check(app.Documents.Count === 2 && pristine(a, 'A') && pristine(b, 'B') && app.ActiveDocument.FullName === aPath,
+        '文档状态已变化，已停止关闭 A。');
+      a.Close(0);
+      await active(bPath, 1);
+      reopened = app.Documents.Open(aPath, false, false, false);
+      await active(aPath, 2);
+      check(pristine(reopened, 'A') && pristine(b, 'B'), '重开后文档与测试样本不符。');
+    });
     check(app.ActiveDocument.FullName === aPath && pristine(reopened, 'A') && pristine(b, 'B'),
       '重开后旧操作改变了文档。');
 
@@ -137,7 +167,8 @@
     check(app.ActiveDocument.FullName === aPath && reopened.Content.Text === original('A').replace('Right A', 'Fresh') &&
       pristine(b, 'B'), '写入结果与目标单元格不符。');
     return '[PASS] ' + report.mode + '\n' + report.windows +
-      '\n切到 B 和重开 A 后，旧批次均写入 0 段。重新扫描后仅写入 A 的右侧单元格 1 段。' +
+      '\n模拟请求 2 次，未连接翻译服务。' +
+      '\n切到 B 和重开 A 后，旧批次均未再发送请求，写入 0 段。重新扫描后仅写入 A 的右侧单元格 1 段。' +
       '\n请关闭两份文档，不保存。';
   }
 

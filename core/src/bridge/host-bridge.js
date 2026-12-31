@@ -77,10 +77,12 @@
       var p;
       if (corsProxyUrl && corsProxyUrl.trim()) {
         var pHeaders = { 'Content-Type': 'application/json' };
-        if (corsProxyToken && corsProxyToken.trim()) pHeaders['X-Proxy-Token'] = corsProxyToken.trim();
+        var token = (corsProxyToken || '').trim();
+        if (token) pHeaders['X-Proxy-Token'] = token;
         p = fetch(corsProxyUrl.trim(), {
           method: 'POST',
           headers: pHeaders,
+          redirect: token ? 'error' : 'follow',
           body: JSON.stringify(req),
           signal: ctrl ? ctrl.signal : undefined
         }).then(function (r) { return r.json(); });
@@ -164,6 +166,12 @@
         });
       }
       if (method === 'http.request') {
+        // Check every chunk, retry and queued paragraph immediately before fetch.
+        // Keep the live WPS document references out of both HTTP payloads.
+        if (hostType === 'wps-js' && params.group === 'batch') {
+          try { window.WpsTranslateHost.checkBatchRequest(batch); }
+          catch (err) { return Promise.reject(err); }
+        }
         return browserHttpRequest(params.request, params.corsProxyUrl, params.corsProxyToken, params.timeoutMs, params.group);
       }
       if (hostType === 'wps-js') {
