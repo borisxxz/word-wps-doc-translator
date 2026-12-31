@@ -12,13 +12,24 @@ namespace DocTranslatorAddIn
     // the host's UI thread. Never send keyboard input to the interactive desktop.
     public partial class Connect
     {
+        // Created at OnConnection, so even the first command runs on the host
+        // thread where GetFocus and Qt widgets are valid, before a pane exists.
+        private readonly Control _testThread = new Control();
         private TranslatorPaneControl _testPane;
+        private volatile int _ribbonToggles;
 
         [DllImport("user32.dll")] private static extern IntPtr GetFocus();
         [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
         [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
         [DllImport("user32.dll")] private static extern bool GetKeyboardState(byte[] state);
         [DllImport("user32.dll")] private static extern bool SetKeyboardState(byte[] state);
+
+        private void RecordRibbonToggle(IRibbonControl control)
+        {
+            if (control != null && control.Id == "BtnDtToggle") _ribbonToggles++;
+        }
+
+        public int TestRibbonToggles() { return _ribbonToggles; }
 
         private T Field<T>(string key)
         {
@@ -62,7 +73,10 @@ namespace DocTranslatorAddIn
 
         public string TestPane(string operation)
         {
-            if (operation == "open") { OnTogglePane(null); return ""; }
+            if (_testThread.InvokeRequired)
+                return (string)_testThread.Invoke(new Func<string, string>(TestPane), operation);
+            if (operation == "toggle") { OnTogglePane(null); return ""; }
+            if (operation == "focusHandle") return GetFocus().ToString();
             if (_testPane == null)
             {
                 if (_fallbackControl != null) throw new InvalidOperationException("Unexpected floating window");
@@ -70,8 +84,6 @@ namespace DocTranslatorAddIn
                 _testPane = GetActiveControlOrNull();
                 if (_testPane == null) return "";
             }
-            if (_testPane.InvokeRequired)
-                return (string)_testPane.Invoke(new Func<string, string>(TestPane), operation);
             switch (operation)
             {
                 case "handle": return _testPane.Handle.ToString();

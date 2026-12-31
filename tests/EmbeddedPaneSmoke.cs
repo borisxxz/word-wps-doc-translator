@@ -13,13 +13,18 @@ using System.Windows.Automation;
 internal sealed class EmbeddedPaneSmoke
 {
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct Bounds { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, int access, IntPtr security);
     [DllImport("user32.dll")] private static extern bool SetThreadDesktop(IntPtr desktop);
     [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, WindowCallback callback, IntPtr data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out Bounds rect);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr window, int id);
@@ -36,14 +41,14 @@ internal sealed class EmbeddedPaneSmoke
         if (!ok) throw new InvalidOperationException(reason);
     }
 
-    private void Wait(Func<bool> ready, string phase, bool includePane = true)
+    private void Wait(Func<bool> ready, string phase, bool includePane = true, int timeoutMs = 10000)
     {
         var timer = Stopwatch.StartNew();
         do
         {
             if (ready()) return;
             Thread.Sleep(40);
-        } while (timer.ElapsedMilliseconds < 10000);
+        } while (timer.ElapsedMilliseconds < timeoutMs);
         throw new TimeoutException(includePane ? phase + " (" + Step("state") + ")" : phase);
     }
 
@@ -54,8 +59,36 @@ internal sealed class EmbeddedPaneSmoke
         return root != IntPtr.Zero && found;
     }
 
-    private void OpenPane(IntPtr root, bool word)
+    private void ClickWordButton(IntPtr root, AutomationElement button)
     {
+        // UIA Invoke can put Word in keyboard navigation mode and keep focus
+        // on the ribbon. Locate the actual button via UIA, then click its center.
+        var bounds = button.Current.BoundingRectangle;
+        Check(!bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0, "Word button has no bounds");
+        IntPtr surface = IntPtr.Zero;
+        for (var element = button; element != null; element = TreeWalker.RawViewWalker.GetParent(element))
+        {
+            surface = (IntPtr)element.Current.NativeWindowHandle;
+            if (surface != IntPtr.Zero) break;
+        }
+        int owner;
+        GetWindowThreadProcessId(surface, out owner);
+        Check(owner == pid && IsChild(root, surface) && IsWindowVisible(surface) && OnTestDesktop(root),
+            "Word button outside the test window");
+        var p = new Point { X = (int)(bounds.X + bounds.Width / 2), Y = (int)(bounds.Y + bounds.Height / 2) };
+        Bounds client;
+        Check(GetClientRect(surface, out client) && ScreenToClient(surface, ref p) &&
+            p.X > 0 && p.X < client.Right && p.Y > 0 && p.Y < client.Bottom && p.X <= short.MaxValue && p.Y <= short.MaxValue,
+            "Word button outside its ribbon");
+        var point = (IntPtr)(p.X | (p.Y << 16));
+        Check(PostMessage(surface, 0x200, IntPtr.Zero, point) && PostMessage(surface, 0x201, (IntPtr)1, point) &&
+            PostMessage(surface, 0x202, IntPtr.Zero, point), "Could not deliver Word ribbon mouse messages");
+    }
+
+    private Action RibbonToggle(IntPtr root, bool word, bool clickWps)
+    {
+        if (!word && !clickWps) return () => Step("toggle");
+        Action click;
         if (word)
         {
             var frame = AutomationElement.FromHandle(root);
@@ -64,21 +97,86 @@ internal sealed class EmbeddedPaneSmoke
             Wait(() => (tabs = frame.FindAll(TreeScope.Descendants, condition)).Count > 0, "Word ribbon tab", false);
             Check(tabs.Count == 1, "Ambiguous ribbon. Use a profile without another translator add-in.");
             ((SelectionItemPattern)tabs[0].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-            AutomationElement toggle = null;
-            Wait(() => (toggle = frame.FindFirst(TreeScope.Descendants,
-                new PropertyCondition(AutomationElement.NameProperty, "翻译面板"))) != null, "Word ribbon button", false);
-            ((InvokePattern)toggle.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            var button = new AndCondition(new PropertyCondition(AutomationElement.NameProperty, "翻译面板"),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            click = () =>
+            {
+                AutomationElementCollection buttons = null;
+                Wait(() => (buttons = frame.FindAll(TreeScope.Descendants, button)).Count > 0, "Word ribbon button", false);
+                Check(buttons.Count == 1, "Ambiguous Word ribbon button");
+                ClickWordButton(root, buttons[0]);
+            };
         }
         else
         {
-            // WPS's Qt ribbon does not expose individual UI Automation controls.
-            Step("open");
+            Wait(() => OnTestDesktop(root) && api.TestClickRibbon(root.ToInt64(), true), "WPS ribbon tab", false);
+            click = () => Wait(() => OnTestDesktop(root) && api.TestClickRibbon(root.ToInt64(), false), "WPS ribbon button", false);
         }
-        Wait(() => Step("focus") == "_btnLang", "Ribbon did not transfer focus to the pane");
+        int expected = 0;
+        return () =>
+        {
+            click();
+            expected++;
+            Wait(() => api.TestRibbonToggles() == expected, "Missing BtnDtToggle #" + expected, false);
+        };
+    }
+
+    private void CheckEditor(IntPtr root, IntPtr before, dynamic a, int start, int end)
+    {
+        dynamic app = a.Application;
+        var document = new IntPtr((int)app.ActiveWindow.Hwnd);
+        IntPtr target = IntPtr.Zero;
+        Wait(() => (target = new IntPtr(long.Parse(Step("focusHandle")))) == before, "Editor focus after hiding");
+        int owner;
+        GetWindowThreadProcessId(target, out owner);
+        Check(owner == pid && OnTestDesktop(root) && GetAncestor(target, 2) == root &&
+            IsChild(document, target) && IsWindowVisible(target), "Focus did not return to the original document editor");
+        // Verify the editor actually processes a Right key. A frame can accept
+        // SetFocus without forwarding keyboard input to the document.
+        Check(PostMessage(target, 0x100, (IntPtr)39, (IntPtr)0x014D0001) &&
+            PostMessage(target, 0x101, (IntPtr)39, (IntPtr)unchecked((int)0xC14D0001)), "Cannot send Right");
+        Wait(() => app.Selection.Start == app.Selection.End, "Right did not collapse selection");
+        Check(app.ActiveDocument.FullName == a.FullName && app.Selection.Start >= start && app.Selection.End <= end,
+            "Right moved outside the original selection");
+        a.Range(start, end).Select();
+        Console.WriteLine("[PASS] Original editor regained focus and processed Right");
+    }
+
+    private void CheckRibbon(IntPtr root, bool word, bool clickWps, dynamic a)
+    {
+        dynamic app = a.Application;
+        int start = app.Selection.Start, end = app.Selection.End;
+        Check(end > start, "Expected a non-empty selection");
+        // Selecting the Word ribbon tab can itself temporarily take focus.
+        var document = new IntPtr((int)app.ActiveWindow.Hwnd);
+        var editor = IntPtr.Zero;
+        Wait(() => IsChild(document, editor = new IntPtr(long.Parse(Step("focusHandle")))) && IsWindowVisible(editor),
+            "Expected initial document focus", false);
+        var toggle = RibbonToggle(root, word, clickWps);
+        toggle();
+        // The first UI-thread query can block while Office creates the COM
+        // control. Allow time for the subsequent focus timer on a cold host.
+        Wait(() => Step("focus") == "_btnLang", "Ribbon did not transfer focus to the pane", timeoutMs: 30000);
         IntPtr child = new IntPtr(long.Parse(Step("handle")));
         int owner;
         GetWindowThreadProcessId(child, out owner);
-        Check(owner == pid && GetAncestor(child, 2) == root, "Not embedded in the test document window");
+        Check(owner == pid && GetAncestor(child, 2) == root && IsWindowVisible(child), "Not embedded in the test document window");
+        // Leave focus away from the entry control to detect stale focus on reopen.
+        for (int i = 0; i < 24 && Step("focus") != "_btnTransSel"; i++) Move("tab");
+        Check(Step("focus") == "_btnTransSel", "Cannot focus selection translation");
+        toggle();
+        Wait(() => !IsWindowVisible(child) && Step("focus") == "", "Hidden pane retained keyboard focus");
+        Check(app.ActiveDocument.FullName == a.FullName && app.Selection.Start == start && app.Selection.End == end,
+            "Hiding the pane changed the selection");
+        CheckEditor(root, editor, a, start, end);
+        toggle();
+        Wait(() => IsWindowVisible(child) && Step("focus") == "_btnLang", "Reopening did not focus the language button");
+        Check(Step("handle") == child.ToString() && app.ActiveDocument.FullName == a.FullName &&
+            app.Selection.Start == start && app.Selection.End == end,
+            "Reopening changed the pane or selection");
+        if (word || clickWps) Check(api.TestRibbonToggles() == 3, "Unexpected extra BtnDtToggle callback");
+        Console.WriteLine("[PASS] Open, hide and reopen the same pane, selection preserved, language button focused{0}",
+            word || clickWps ? ", 3 BtnDtToggle callbacks" : "");
     }
 
     private string Move(string key)
@@ -177,7 +275,7 @@ internal sealed class EmbeddedPaneSmoke
         Console.WriteLine("[PASS] Locate after switching back, cancel replacement retry, no new request or write");
     }
 
-    private void Run(bool word, string name)
+    private void Run(bool word, string name, bool clickWps)
     {
         var image = word ? "WINWORD" : "wps";
         var prior = Process.GetProcessesByName(image).Select(p => p.Id).ToArray();
@@ -233,8 +331,9 @@ internal sealed class EmbeddedPaneSmoke
             addin.Connect = true;
             api = addin.Object;
             Check(api != null, "The host did not load the temporary add-in");
-            Console.WriteLine("[{0} {1}] {2}", image, app.Version, word ? "Word ribbon button" : "WPS ribbon callback");
-            OpenPane(root, word);
+            Console.WriteLine("[{0} {1}] {2}", image, app.Version,
+                word ? "Word ribbon button" : clickWps ? "WPS ribbon mouse messages" : "WPS ribbon callback");
+            CheckRibbon(root, word, clickWps, a);
             Exercise(a, b, originalA, originalB);
         }
         finally
@@ -261,7 +360,7 @@ internal sealed class EmbeddedPaneSmoke
             var trial = new EmbeddedPaneSmoke();
             trial.desktop = CreateDesktop("DtPane" + Guid.NewGuid().ToString("N"), IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
             Check(trial.desktop != IntPtr.Zero && SetThreadDesktop(trial.desktop), "Cannot create private desktop");
-            trial.Run(args[0] == "Word", args[1]);
+            trial.Run(args[0].Equals("Word", StringComparison.OrdinalIgnoreCase), args[1], args.Length == 3 && args[2] == "click");
             return 0;
         }
         catch (Exception error)

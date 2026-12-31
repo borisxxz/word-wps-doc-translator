@@ -2695,17 +2695,37 @@ namespace DocTranslatorAddIn
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+        [DllImport("user32.dll")] private static extern IntPtr GetFocus();
+        [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
+
+        internal static IntPtr FocusedDocumentChild(IntPtr documentWindow)
+        {
+            IntPtr focus = GetFocus();
+            return documentWindow != IntPtr.Zero && IsChild(documentWindow, focus) ? focus : IntPtr.Zero;
+        }
+
+        private static bool InForegroundFrame(IntPtr target)
+        {
+            // The WPS frame can belong to a different process. GetActiveWindow
+            // only knows the calling thread, and a private desktop may have no foreground.
+            IntPtr frame = GetForegroundWindow();
+            return frame == IntPtr.Zero || IsChild(frame, target);
+        }
+
+        internal void ReturnDocumentFocus(IntPtr documentWindow, IntPtr previous)
+        {
+            // WPS can retain keyboard focus inside a hidden native task pane.
+            // Restore only the editor that owned it when this pane was shown.
+            if (previous == IntPtr.Zero || !IsHandleCreated || !ContainsFocus || IsWindowVisible(Handle)) return;
+            if (!IsChild(documentWindow, previous) || !IsWindowVisible(previous) || !IsWindowEnabled(previous)) return;
+            if (InForegroundFrame(previous)) SetFocus(previous);
+        }
 
         internal bool CanFocusInHost
         {
-            get
-            {
-                if (!CanFocus) return false;
-                // The WPS frame can belong to a different process. GetActiveWindow
-                // only knows the calling thread, and a private desktop may have no foreground.
-                IntPtr frame = GetForegroundWindow();
-                return frame == IntPtr.Zero || IsChild(frame, Handle);
-            }
+            get { return CanFocus && InForegroundFrame(Handle); }
         }
 
         private async void StartTranslationAsync(bool selectionOnly, List<Dictionary<string, object>> retryUnits)

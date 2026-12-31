@@ -1,6 +1,7 @@
 param(
     [ValidateSet("Word", "WPS", "Both")]
-    [string]$HostApp = "Both"
+    [string]$HostApp = "Both",
+    [switch]$ClickWpsRibbon
 )
 
 # Explicit, interactive-session integration test for 64-bit Windows hosts.
@@ -8,6 +9,7 @@ param(
 # the user's settings, auto-load the test in other hosts, or switch desktops.
 $ErrorActionPreference = "Stop"
 if (-not [Environment]::Is64BitProcess) { throw "Use a 64-bit PowerShell process." }
+if ($ClickWpsRibbon -and $HostApp -eq "Word") { throw "-ClickWpsRibbon requires -HostApp WPS or Both." }
 $root = Split-Path -Parent $PSScriptRoot
 $native = Join-Path $root 'dist\win-com\native\x64\doc_translator_core.dll'
 if (-not (Test-Path -LiteralPath $native)) { throw "Run build.ps1 first." }
@@ -27,6 +29,15 @@ $allowed = $false
 $createdList = $false
 $counter = "Software\Microsoft\Office\Word\AddinsData\$name.Connect"
 if ($null -ne $user.OpenSubKey($counter)) { throw "Existing test ID" }
+
+function Set-TestSourceText([string]$source, [string]$marker, [string]$replacement, [int]$expected = 1) {
+    # Stop before registration if a renamed ProgID or hook would leave the test
+    # copy pointing at the installed control or skip part of the probe.
+    if ([regex]::Matches($source, [regex]::Escape($marker)).Count -ne $expected) {
+        throw "Expected $expected occurrence(s) of '$marker' in the add-in source."
+    }
+    return $source.Replace($marker, $replacement)
+}
 
 function New-TestRegistrationKey([string]$path) {
     if ($null -ne $user.OpenSubKey($path)) { throw "Existing registration: $path" }
@@ -76,12 +87,16 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     # Generate private ProgIDs in copies. Expose the test probe only in this build.
     $connect = Get-Content -LiteralPath (Join-Path $root "win-com\Connect.cs") -Encoding UTF8 -Raw
-    $connect = $connect.Replace("B2F56E20-7D3C-4C0F-8B22-6F91E3020001", $connectGuid)
-    $connect = $connect.Replace("DocTranslatorAddIn.Connect", "$name.Connect").Replace("DocTranslatorAddIn.TaskPaneControl", "$name.Pane")
-    $connect = $connect.Replace("public class Connect :", "public partial class Connect :")
-    $connect = $connect.Replace("_application = Application;", "_application = Application; ((dynamic)AddInInst).Object = this;")
+    $connect = Set-TestSourceText $connect "B2F56E20-7D3C-4C0F-8B22-6F91E3020001" $connectGuid
+    $connect = Set-TestSourceText $connect "DocTranslatorAddIn.Connect" "$name.Connect"
+    $connect = Set-TestSourceText $connect "DocTranslatorAddIn.TaskPaneControl" "$name.Pane" 2
+    $connect = Set-TestSourceText $connect "public class Connect :" "public partial class Connect :"
+    $connect = Set-TestSourceText $connect "_application = Application;" "_application = Application; _testThread.CreateControl(); ((dynamic)AddInInst).Object = this;"
+    $connect = Set-TestSourceText $connect "_panesByWin.Clear();" "_panesByWin.Clear(); _testThread.Dispose();"
+    $connect = Set-TestSourceText $connect "var pane = ShowPane(true);" "RecordRibbonToggle(c); var pane = ShowPane(true);"
     $pane = Get-Content -LiteralPath (Join-Path $root "win-com\TranslatorPaneControl.cs") -Encoding UTF8 -Raw
-    $pane = $pane.Replace("B2F56E20-7D3C-4C0F-8B22-6F91E3020002", $paneGuid).Replace("DocTranslatorAddIn.TaskPaneControl", "$name.Pane")
+    $pane = Set-TestSourceText $pane "B2F56E20-7D3C-4C0F-8B22-6F91E3020002" $paneGuid
+    $pane = Set-TestSourceText $pane "DocTranslatorAddIn.TaskPaneControl" "$name.Pane"
     $connect | Set-Content -LiteralPath (Join-Path $work "Connect.cs") -Encoding UTF8
     $pane | Set-Content -LiteralPath (Join-Path $work "TranslatorPaneControl.cs") -Encoding UTF8
     $sources = @("OfficeComInterop", "RibbonIcons", "RustCoreBridge", "WordTranslateAdapter") |
@@ -89,6 +104,7 @@ try {
     $sources += Join-Path $work "Connect.cs"
     $sources += Join-Path $work "TranslatorPaneControl.cs"
     $sources += Join-Path $PSScriptRoot "EmbeddedPaneProbe.cs"
+    if ($ClickWpsRibbon) { $sources += Join-Path $PSScriptRoot "WpsRibbonClick.cs" }
     $sources += Join-Path $PSScriptRoot "OfflineServices.cs"
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
     $csc = Join-Path $framework "csc.exe"
@@ -115,7 +131,11 @@ try {
                 $allowed = $true
             } finally { $list.Close() }
         }
-        & $exe $kind $name
+        if ($ClickWpsRibbon -and $kind -eq "WPS") {
+            & $exe $kind $name "click"
+        } else {
+            & $exe $kind $name
+        }
         if ($LASTEXITCODE -ne 0) { throw "Embedded pane smoke failed for $kind." }
     }
 } finally {

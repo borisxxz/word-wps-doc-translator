@@ -16,6 +16,7 @@ namespace DocTranslatorAddIn
         {
             public dynamic TaskPane;
             public TranslatorPaneControl Control;
+            public IntPtr DocumentFocus;
         }
 
         private object _application;
@@ -150,9 +151,10 @@ namespace DocTranslatorAddIn
             }
         }
 
-        private string GetActiveWindowKey(out object activeWinObj)
+        private string GetActiveWindowKey(out object activeWinObj, out IntPtr documentWindow)
         {
             activeWinObj = Type.Missing;
+            documentWindow = IntPtr.Zero;
             try
             {
                 dynamic app = _application;
@@ -160,7 +162,12 @@ namespace DocTranslatorAddIn
                 {
                     dynamic win = app.ActiveWindow;
                     activeWinObj = win;
-                    try { return "hwnd:" + Convert.ToInt32(win.Hwnd); } catch { }
+                    try
+                    {
+                        documentWindow = new IntPtr(Convert.ToInt32(win.Hwnd));
+                        return "hwnd:" + documentWindow;
+                    }
+                    catch { }
                     try { return "cap:" + Convert.ToString(win.Caption); } catch { }
                 }
             }
@@ -191,18 +198,28 @@ namespace DocTranslatorAddIn
             if (!CheckInitReady()) return null;
             PruneDeadPanes();
             object activeWin;
-            string winKey = GetActiveWindowKey(out activeWin);
+            IntPtr documentWindow;
+            string winKey = GetActiveWindowKey(out activeWin, out documentWindow);
 
             if (_ctpFactory != null)
             {
+                var documentFocus = TranslatorPaneControl.FocusedDocumentChild(documentWindow);
                 PaneEntry entry;
                 if (_panesByWin.TryGetValue(winKey, out entry))
                 {
                     try
                     {
                         bool cur = Convert.ToBoolean(entry.TaskPane.Visible);
-                        entry.TaskPane.Visible = toggle ? !cur : true;
-                        return toggle && cur ? null : entry.Control;
+                        if (toggle && cur)
+                        {
+                            entry.TaskPane.Visible = false;
+                            if (entry.Control != null)
+                                entry.Control.ReturnDocumentFocus(documentWindow, entry.DocumentFocus);
+                            return null;
+                        }
+                        if (!cur) entry.DocumentFocus = documentFocus;
+                        entry.TaskPane.Visible = true;
+                        return entry.Control;
                     }
                     catch
                     {
@@ -220,7 +237,7 @@ namespace DocTranslatorAddIn
                     var ctrl = ctp.ContentControl as TranslatorPaneControl;
                     if (ctrl != null && _adapter != null) ctrl.AttachAdapter(_adapter);
                     ApplyComfortablePaneWidth(ctp, ctrl, 490);
-                    _panesByWin[winKey] = new PaneEntry { TaskPane = ctp, Control = ctrl };
+                    _panesByWin[winKey] = new PaneEntry { TaskPane = ctp, Control = ctrl, DocumentFocus = documentFocus };
                     return ctrl;
                 }
                 catch (Exception ex)
@@ -310,7 +327,8 @@ namespace DocTranslatorAddIn
         private TranslatorPaneControl GetActiveControlOrNull()
         {
             object activeWin;
-            string winKey = GetActiveWindowKey(out activeWin);
+            IntPtr documentWindow;
+            string winKey = GetActiveWindowKey(out activeWin, out documentWindow);
             PaneEntry entry;
             if (_panesByWin.TryGetValue(winKey, out entry)) return entry.Control;
             return _fallbackControl;
