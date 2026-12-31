@@ -36,30 +36,23 @@ Windows WPS 默认直接调用按钮绑定的 `OnTogglePane`，输出 `WPS ribbo
 
 ## WPS JSAPI 文档身份
 
-使用 Python 3 和独立的 WPS 文字测试账户。退出该账户的 WPS，再运行准备脚本。它在指定目录下新建随机子目录，生成两个同名 DOCX 和独立的 `DtJsapiSmoke` 加载项，使用仓库中的 JSAPI 适配器。脚本只准备文件。
+请在独立的 macOS 或 Linux 测试账户中使用合成文档。完整步骤、两轮结果和记录表见[离线验收包说明](wps-jsapi-smoke.md)。
+
+**在仓库中准备**时，先退出该账户的 WPS，再运行以下命令。省略 `--stage` 可仅生成文件，原有的 `python3 tests/prepare-wps-jsapi-smoke.py "$HOME"` 仍可使用。
 
 ```bash
-lab=$(python3 tests/prepare-wps-jsapi-smoke.py "$HOME")
-printf "%s\n" "$lab"
+python3 tests/prepare-wps-jsapi-smoke.py --stage "$HOME"
 ```
 
-把生成的 `jsaddons` 目录放入临时账户的 WPS 插件目录。下面的命令沿用项目安装脚本中的路径，仅在目标不存在时复制。若已有 `jsaddons`，请改用空白环境，保留现有的 `publish.xml`。
+**在另一台电脑验收**时，可先在开发机生成便携包。输出文件须为新文件。将 ZIP 带到目标机器后，无需下载依赖或解压，在目标机执行第二条命令。
 
 ```bash
-case "$(uname -s)" in
-  Linux) base="$HOME/.local/share/Kingsoft/wps" ;;
-  Darwin) base="$HOME/Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps" ;;
-  *) base="" ;;
-esac
-if [ -n "$base" ] && [ -n "$lab" ] && [ -d "$lab/jsaddons" ] && [ ! -e "$base/jsaddons" ]; then
-  mkdir -p "$base" && cp -R "$lab/jsaddons" "$base/jsaddons"
-else
-  echo "未复制测试插件，请检查系统、准备结果及目标目录。"
-fi
+python3 tests/prepare-wps-jsapi-smoke.py --bundle DtJsapiSmoke.zip
+python3 DtJsapiSmoke.zip --stage "$HOME"
 ```
 
-1. 只打开 `$lab/A/fixture.docx`，不编辑。确认加载的是刚生成的 `DtJsapiSmoke`。选择「JSAPI 验收 → 核对文档」。
-2. 等待 `[PASS]` 或 `[FAIL]` 提示。正常情况下仅 A 的右侧单元格从 `Right A` 变为 `Fresh`。关闭两份文档，不保存。
-3. 重新只打开 A，选择「JSAPI 验收 → 屏蔽 DocID」。这一轮只对适配器隐藏 `DocID`，每次读取活动文档时返回新包装对象，窗口、选区和范围仍由 WPS 提供。测试结束后也不保存。
+`--stage` 仅在测试账户中创建新的 `jsaddons`。已有插件目录或目录经过链接时，程序停止。使用输出路径下的 `A/fixture.docx`，依次验证「核对文档」和「屏蔽 DocID」，两轮之间关闭合成文档且不保存。
 
-两轮都检查同名切换、切回定位、关闭后从同一路径重新打开。B 活动及 A 重开后，旧编号的写入、定位、重试和原批次的撤销组请求都必须被拦截。重新扫描后只写入 A 的右侧单元格。测试会检查生成路径、文档数量、原文和保存状态。若 WPS 恢复了未保存的副本，先关闭副本并打开原始合成文件。
+`[BLOCKED]` 表示无法确认原窗口，已验证安全停止，未完成实机验收。`[PASS]` 要求在 B 活动和同路径重开 A 后拦截旧批次的写入、定位、重试和撤销组，重新扫描后仅更新 A 的右侧单元格。两轮结果需分别记录。
+
+开发机可用 `python3 tests/test_wps_jsapi_kit.py` 检查离线包、路径保护及生成的插件。该回归需要 Node 22 和 Python 3，使用模拟宿主，不会启动 WPS。

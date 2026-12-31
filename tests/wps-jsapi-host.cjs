@@ -1,0 +1,204 @@
+// Driven by test_wps_jsapi_kit.py with the test.js emitted by the portable kit.
+'use strict';
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+const plugin = readFileSync(process.argv[2], 'utf8');
+
+function host(options = {}) {
+  const messages = [], events = [], rejected = [], docs = [];
+  let active, generation = 0;
+  const app = {
+    Documents: {
+      get Count() { return docs.length; },
+      Open(path) {
+        if (options.denyOpen) throw new Error('Private handle, failed to open ' + path);
+        const side = path === pathFor('A') ? 'A' : 'B';
+        assert.equal(path, pathFor(side));
+        return open(side);
+      }
+    },
+    get ActiveDocument() {
+      if (options.fresh && active) return Object.create(active);
+      return active;
+    },
+    get ActiveWindow() { return active && active.window; },
+    Selection: {},
+    ScreenUpdating: true,
+    UndoRecord: {
+      StartCustomRecord() { events.push('start'); },
+      EndCustomRecord() { events.push('end'); }
+    }
+  };
+  const sandbox = {
+    wps: { WpsApplication: () => app },
+    alert: message => messages.push(message),
+    setTimeout: callback => setImmediate(callback),
+    fetch() { events.push('request'); throw new Error('No network'); }
+  };
+  if (options.applicationOnly) {
+    delete sandbox.wps;
+    sandbox.Application = app;
+  }
+  if (options.noHost) delete sandbox.wps;
+  sandbox.window = sandbox;
+  vm.runInNewContext(plugin, sandbox, { filename: 'test.js' });
+  // No writes alone would also pass if a probe stopped attempting stale calls.
+  // Record the real adapter's rejections and which open document received them.
+  const load = sandbox.loadAdapter;
+  sandbox.loadAdapter = (...args) => {
+    const host = load(...args);
+    const invoke = host.invoke;
+    host.invoke = (method, ...params) => {
+      try { return invoke(method, ...params); }
+      catch (error) {
+        if (/Active document changed/.test(error.message)) rejected.push(active.key + '/' + method);
+        throw error;
+      }
+    };
+    return host;
+  };
+  const pathFor = side => sandbox.fixtureRoot + '/' + side + '/fixture.docx';
+  const collection = items => ({ Count: items.length, Item: index => items[index - 1] });
+
+  function open(side) {
+    events.push('open ' + side);
+    const instance = ++generation;
+    const doc = {
+      key: side + instance,
+      DocID: options.noId ? undefined : options.badId ? {} : 'private-id-' + instance,
+      get FullName() {
+        if (!docs.includes(doc)) throw new Error('Closed');
+        return options.foreign ? '/other/fixture.docx' : pathFor(side);
+      },
+      Saved: true, ReadOnly: !!options.readOnly, Bookmarks: { Count: 0 },
+      Activate() { active = doc; events.push('activate ' + side); },
+      Close(save) {
+        assert.equal(save, 0);
+        assert.equal(doc.Saved, true);
+        docs.splice(docs.indexOf(doc), 1);
+        active = docs[0];
+        events.push('close ' + side);
+      }
+    };
+    // Same numeric window handle when A is reopened, but the old document is dead.
+    doc.window = { Hwnd: side === 'A' ? 7654321 : 7654322, Document: doc, ScrollIntoView() {} };
+    const win = options.noWindow ? {} : { ...doc.window };
+    if (options.noHandle) win.Hwnd = 0;
+    if (options.rounded) win.Hwnd = Number.MAX_SAFE_INTEGER + 1;
+    if (options.wrongOwner) win.Document = { FullName: '/other/fixture.docx' };
+    if (options.throws) Object.defineProperty(win, 'Hwnd', { get() { throw new Error('Private handle'); } });
+    doc.ActiveWindow = win;
+    const parts = ['Heading ' + side + '\r', 'Left ' + side + '\r\x07', 'Right ' + side + '\r\x07'];
+    if (options.badFixture === side) parts[2] = 'Edited\r\x07';
+    const paragraphs = parts.map((part, index) => ({
+      Range: {
+        Start: 0, End: part.length, StoryType: 1,
+        Information: () => index > 0,
+        get Text() { return parts[index].slice(this.Start, this.End); },
+        set Text(text) {
+          events.push('write ' + side + ' ' + index + ' ' + text);
+          parts[index] = parts[index].slice(0, this.Start) + text + parts[index].slice(this.End);
+          doc.Saved = false;
+        },
+        get Duplicate() { return Object.create(this); },
+        SetRange(start, end) { this.Start = start; this.End = end; },
+        MoveEnd() { this.End -= 2; },
+        Select() {
+          events.push('select ' + side);
+          app.Selection.Text = this.Text;
+          if (options.editOnSelect) doc.Saved = false;
+        }
+      }
+    }));
+    doc.Paragraphs = collection(paragraphs);
+    doc.Tables = collection([{ Range: { Cells: collection(paragraphs.slice(1).map((p, i) => ({
+      RowIndex: 1, ColumnIndex: i + 1, Range: { Paragraphs: collection([p]) }
+    }))) } }]);
+    doc.Content = { get Text() { return parts.join('') + '\r\x07\r'; } };
+    docs.push(doc);
+    active = doc;
+    return doc;
+  }
+
+  if (!options.noHost) open('A');
+  if (options.extra) open('B');
+  return {
+    events, rejected,
+    async run(mask) {
+      const task = mask ? sandbox.TestWithoutDocID() : sandbox.TestNative();
+      if (options.doubleClick) sandbox.TestNative();
+      await task;
+      assert.equal(messages.length, 1);
+      assert.ok(!messages[0].includes(sandbox.fixtureRoot));
+      assert.doesNotMatch(messages[0], /private-id|765432[12]|Right A|Private handle/);
+      return messages[0];
+    }
+  };
+}
+
+for (const [name, options, mask, expected] of [
+  ['native IDs without a document window handle', { noHandle: true, fresh: true }, false, 'Native DocID=present'],
+  ['the window.Application entry point alone', { applicationOnly: true }, false, 'Native DocID=present'],
+  ['stable document without either ID or handle', { noId: true, noHandle: true }, false, 'Native DocID=absent'],
+  ['fresh wrappers and a verified window', { noId: true, fresh: true }, false, 'Native DocID=absent'],
+  ['masked IDs, reused handle and a second click', { doubleClick: true }, true, 'Masked DocID=absent']
+]) {
+  test('accepts ' + name, async () => {
+    const fixture = host(options);
+    const message = await fixture.run(mask);
+    assert.ok(message.startsWith('[PASS] ' + expected), message);
+    const stale = ['doc.applyTranslation', 'doc.selectUnit', 'doc.checkWritable', 'doc.beginUndoGroup'];
+    assert.deepEqual(fixture.rejected, ['B2', 'A3'].flatMap(key => stale.map(method => key + '/' + method)));
+    assert.deepEqual(fixture.events, ['open A', 'open B', 'activate A', 'select A', 'close A',
+      'open A', 'start', 'write A 2 Fresh', 'end']);
+  });
+}
+
+for (const [name, options, status] of [
+  ['missing document window', { noWindow: true }, 'absent'],
+  ['zero handle', { noHandle: true }, 'absent'],
+  ['inexact numeric handle', { rounded: true }, 'invalid'],
+  ['unreadable handle', { throws: true }, 'unreadable'],
+  ['wrong owner', { wrongOwner: true }, 'owner-mismatch']
+]) {
+  test('reports an incomplete run with ' + name + ' despite an application handle', async () => {
+    const fixture = host(options);
+    const message = await fixture.run(true);
+    assert.match(message, /^\[BLOCKED\] Masked DocID=absent/);
+    assert.ok(message.includes('Hwnd(doc/app)=' + status + '/number'), message);
+    assert.deepEqual(fixture.events, ['open A']);
+    assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
+  });
+}
+
+test('native wrappers without usable identifiers stop before opening B', async () => {
+  const fixture = host({ fresh: true, badId: true, noHandle: true });
+  assert.match(await fixture.run(false), /^\[BLOCKED\] Native DocID=absent/);
+  assert.deepEqual(fixture.events, ['open A']);
+  assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
+});
+
+test('explains a missing WPS interface separately from a wrong document', async () => {
+  const fixture = host({ noHost: true });
+  assert.match(await fixture.run(false), /^\[FAIL\] Native[\s\S]*未检测到 WPS 文字接口/);
+  assert.deepEqual(fixture.events, []);
+});
+
+for (const [name, options, events] of [
+  ['an extra open document', { extra: true }, ['open A', 'open B']],
+  ['a same-name document outside the lab', { foreign: true }, ['open A']],
+  ['a read-only document', { readOnly: true }, ['open A']],
+  ['an exception containing a private path', { denyOpen: true }, ['open A']],
+  ['edited A', { badFixture: 'A' }, ['open A']],
+  ['edited B', { badFixture: 'B' }, ['open A', 'open B']],
+  ['a new unsaved change before closing A', { editOnSelect: true }, ['open A', 'open B', 'activate A', 'select A']]
+]) {
+  test('stops without writing or closing on ' + name, async () => {
+    const fixture = host(options);
+    assert.match(await fixture.run(false), /^\[FAIL\] Native/);
+    assert.deepEqual(fixture.events, events);
+  });
+}

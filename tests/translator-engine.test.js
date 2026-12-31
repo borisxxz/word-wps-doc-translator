@@ -640,6 +640,71 @@ describe('Batch cancellation', () => {
     }
   });
 
+  it('refuses coerced or imprecise WPS identifiers from fresh document wrappers', async () => {
+    const doc = fixture('A', []);
+    const unsafe = Number.MAX_SAFE_INTEGER + 1;
+    const scan = { body: false, tables: false };
+    const bridgeFor = (DocID, Hwnd) => panel().connectWps({
+      get ActiveDocument() { return { ...doc, DocID, ActiveWindow: { Hwnd, Document: doc } }; }
+    });
+    for (const id of [{}, ['42'], true, '   ', ' 0 ', '0', Infinity, 4.5, unsafe]) {
+      await assert.rejects(bridgeFor(id, null).call('doc.scanUnits', scan), /Active document changed/);
+    }
+    for (const hwnd of [[101], { toString: () => '101' }, unsafe, -unsafe]) {
+      await assert.rejects(bridgeFor(null, hwnd).call('doc.scanUnits', scan), /Active document changed/);
+    }
+    // A decimal string can carry a 64-bit handle without rounding it to a Number.
+    for (const bridge of [bridgeFor(null, '9007199254740993'), bridgeFor('A-1', null), bridgeFor(123, null)]) {
+      assert.equal((await bridge.call('doc.scanUnits', scan)).units.length, 0);
+    }
+  });
+
+  it('stops an unverifiable WPS panel batch before reading selection or contacting a provider', async () => {
+    const p = panel('http.request');
+    await tick();
+    const actions = [];
+    const a = fixture('A', actions);
+    const app = {
+      ActiveWindow: { Hwnd: 14, Document: a },
+      get ActiveDocument() { return { ...a, DocID: {}, ActiveWindow: { Hwnd: 0, Document: a } }; },
+      get Selection() { actions.push('read selection'); return a.selection; }
+    };
+    p.connectWps(app);
+    p.get('btnTranslateSel').onclick();
+    await tick();
+    assert.ok(p.calls.includes('doc.scanUnits'));
+    assert.match(p.get('statusText').textContent, /无法确认原窗口/);
+    assert.equal(p.get('btnTranslateSel').disabled, false);
+    assert.deepEqual(p.calls.filter(method => ['http.request', 'doc.beginUndoGroup', 'doc.applyTranslation'].includes(method)), []);
+    assert.deepEqual(actions, []);
+    assert.equal(a.contents(), 'Right A\r\x07');
+  });
+
+  it('invalidates old WPS units before checking the new scan document and cancellation', async () => {
+    for (const reason of ['switch', 'close', 'cancel']) {
+      const actions = [];
+      const a = fixture('A', actions);
+      const app = { ActiveDocument: a, Selection: a.selection, ActiveWindow: { ScrollIntoView() {} } };
+      const bridge = panel().connectWps(app);
+      const scan = batch => bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false }, batch);
+      const unitId = (await scan()).units[0].id;
+      const batch = {};
+      await bridge.call('doc.checkWritable', {}, batch);
+      if (reason === 'switch') app.ActiveDocument = fixture('B', actions);
+      if (reason === 'close') app.ActiveDocument = null;
+      if (reason === 'cancel') batch.aborted = true;
+      await assert.rejects(scan(batch), /Active document changed|No active document|Translation cancelled/);
+      app.ActiveDocument = a;
+      assert.equal((await bridge.call('doc.selectUnit', { unitId })).ok, false, reason);
+      await assert.rejects(bridge.call('doc.checkWritable', { retryUnitId: unitId }), /Paragraph expired/);
+      assert.equal((await bridge.call('doc.applyTranslation', {
+        unitId, payload: { translatedText: 'Late', placement: 'replace' }
+      })).ok, false);
+      assert.notEqual((await scan()).units[0].id, unitId);
+      assert.deepEqual(actions, []);
+    }
+  });
+
   it('blocks old units when the host reuses a window but invalidates the old document', async () => {
     const actions = [];
     const a = fixture('A', actions);

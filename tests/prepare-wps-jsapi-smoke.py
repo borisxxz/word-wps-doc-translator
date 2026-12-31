@@ -1,10 +1,57 @@
-"""Prepare two synthetic documents and a standalone WPS add-in. Does not install it."""
+"""Prepare synthetic WPS documents locally, or bundle the tools for an offline Mac."""
 
+import argparse
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+
+ADAPTER = "wps-js/wps-translate-adapter.js"
+SMOKE = "tests/wps-jsapi-smoke.js"
+SCRIPT = Path(__file__).resolve()
+ARCHIVE = getattr(__loader__, "archive", None)
+
+
+def source(name):
+    if ARCHIVE:
+        with ZipFile(ARCHIVE) as package:
+            return package.read(name).decode("utf-8")
+    # Support both the checkout and an unpacked copy of the portable kit.
+    root = SCRIPT.parent if SCRIPT.name == "__main__.py" else SCRIPT.parents[1]
+    return (root / name).read_text(encoding="utf-8")
+
+
+def bundle(target):
+    # Generate the fixture paths on the destination machine, never on the builder.
+    files = {
+        "__main__.py": SCRIPT.read_text(encoding="utf-8"),
+        "README.md": source("docs/wps-jsapi-smoke.md"),
+        ADAPTER: source(ADAPTER),
+        SMOKE: source(SMOKE),
+    }
+    with ZipFile(target, "x") as archive:
+        for name, text in files.items():
+            archive.writestr(ZipInfo(name), text.encode("utf-8"), compress_type=ZIP_DEFLATED)
+    return target.resolve()
+
+
+def test_profile():
+    if sys.platform == "darwin":
+        base = "Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps"
+    elif sys.platform == "linux":
+        base = ".local/share/Kingsoft/wps"
+    else:
+        raise ValueError("--stage 仅适用于 macOS 或 Linux 的独立 WPS 测试账户。")
+    home = Path.home().resolve()
+    addons = home / base / "jsaddons"
+    if addons.parent.resolve() != addons.parent:
+        raise ValueError("插件目录经过链接，请使用独立的本地测试账户。")
+    if addons.exists() or addons.is_symlink():
+        raise ValueError("已有 jsaddons，未做改动。请使用空白测试账户并保留原插件。")
+    return addons
 
 
 def fixture(folder, side):
@@ -26,9 +73,8 @@ def fixture(folder, side):
 
 
 def prepare(parent):
-    tests = Path(__file__).resolve().parent
-    adapter = (tests.parent / "wps-js/wps-translate-adapter.js").read_text(encoding="utf-8")
-    smoke = (tests / "wps-jsapi-smoke.js").read_text(encoding="utf-8")
+    adapter = source(ADAPTER)
+    smoke = source(SMOKE)
     lab = Path(tempfile.mkdtemp(prefix="dt-jsapi-", dir=parent)).resolve()
     for side in ("A", "B"):
         fixture(lab / side, side)
@@ -51,8 +97,31 @@ def prepare(parent):
         "var fixtureRoot = " + json.dumps(lab.as_posix()) + ";\n"
         "function loadAdapter(globalThis, window) {\n" + adapter +
         "\nreturn globalThis.WpsTranslateHost;\n}\n" + smoke, encoding="utf-8")
-    print(lab)
+    return lab
+
+
+def main():
+    parser = argparse.ArgumentParser(description="准备 WPS 文字离线验收文件。默认只创建临时目录。", allow_abbrev=False)
+    parser.add_argument("parent", nargs="?", type=Path, help="新建测试目录的位置，建议使用测试账户的主目录")
+    parser.add_argument("--stage", action="store_true", help="仅在独立测试账户中新建 jsaddons。请先退出 WPS")
+    if SCRIPT.name != "__main__.py":
+        parser.add_argument("--bundle", type=Path, metavar="FILE.zip", help="在仓库中生成可直接用 Python 3 运行的离线包")
+    args = parser.parse_args()
+    try:
+        if getattr(args, "bundle", None):
+            if args.parent or args.stage:
+                parser.error("--bundle 不能与测试目录或 --stage 同时使用。")
+            print(bundle(args.bundle))
+            return
+        target = test_profile() if args.stage else None
+        lab = prepare(args.parent)
+        if target:
+            # copytree also rejects a directory created after the initial check.
+            shutil.copytree(lab / "jsaddons", target)
+        print(lab)
+    except (OSError, ValueError) as error:
+        parser.exit(1, str(error) + "\n")
 
 
 if __name__ == "__main__":
-    prepare(sys.argv[1] if len(sys.argv) > 1 else None)
+    main()

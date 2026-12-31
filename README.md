@@ -124,7 +124,7 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 - 从翻译按钮启动时，焦点转到「中止翻译」。结束时如果焦点还在那里，就回到发起按钮。Windows 的替换和还原确认默认取消，可按 Esc 退出。
 - 等待划词翻译时清空或修改原文，旧译文不会重新填入或自动复制。用划词助手替换选区时，请只选一个单元格内的文字。无法确认段落或单元格边界时，插件停止该次写入。
 - WPS JS 面板先读取设置，再处理功能区命令。两处存储的同一命令只执行一次，超过 30 秒的命令会被丢弃。面板启动时若宿主未提供文档标识，或活动文档已切换，请选中目标文档后在面板重新操作。功能区「文档还原」也会通过面板确认。
-- WPS 缺少 `DocID` 且每次都返回新文档对象时，面板会核对完整路径、原窗口及其所属文档。无法核实时会停止写入。关闭再打开文件后请重新扫描，即使文件路径没有变化。
+- WPS 缺少有效的 `DocID` 且每次都返回新文档对象时，面板会核对完整路径、原窗口及其所属文档。无法核实时会停止写入。新扫描一开始，旧段落编号就会失效，即使扫描在核对文档时中断。关闭再打开同一文件后请重新扫描。
 
 ### 运行测试
 
@@ -144,7 +144,9 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 .\tests\offline-com-smoke.ps1 -HostApp WPS
 ```
 
-**嵌入窗格与 JSAPI 实测**请使用可丢弃的测试环境。Windows 64 位下运行 `.\tests\embedded-pane-smoke.ps1 -HostApp Both` 会临时注册独立测试插件，在私有桌面核对打开、隐藏、重开、键盘导航、中止、定位与取消重试。Word 使用功能区按钮，WPS 默认调用按钮回调。64 位 WPS 12.1.0.29670 可追加 `-ClickWpsRibbon`，向实际功能区发送鼠标消息并验证三次按钮回调。Linux 或 macOS 可用 `python3 tests/prepare-wps-jsapi-smoke.py` 生成同名文档和独立测试插件。详见[宿主验收步骤](docs/host-tests.md)。
+**嵌入窗格与 JSAPI 实测**请使用可丢弃的测试环境。Windows 64 位下运行 `.\tests\embedded-pane-smoke.ps1 -HostApp Both` 会临时注册独立测试插件，在私有桌面核对打开、隐藏、重开、键盘导航、中止、定位与取消重试。Word 使用功能区按钮，WPS 默认调用按钮回调。64 位 WPS 12.1.0.29670 可追加 `-ClickWpsRibbon`，向实际功能区发送鼠标消息并验证三次按钮回调。详见[宿主验收步骤](docs/host-tests.md)。
+
+**macOS 和 Linux 离线验收**可在开发机执行 `python3 tests/prepare-wps-jsapi-smoke.py --bundle DtJsapiSmoke.zip`，将生成的 ZIP 带到测试机。按[验收包说明](docs/wps-jsapi-smoke.md)分别检查原生与屏蔽 `DocID` 两种模式。开发机使用 Python 3 和 Node 22 运行 `python3 tests/test_wps_jsapi_kit.py`，可离线验证生成的插件、合成文档和重复执行保护。
 
 安装了 Edge 和 `playwright-core` 时，可用 `node tests/pane-edge.cjs` 检查独立面板的键盘顺序和窄窗布局，也可在命令末尾指定构建后的 `dist/wps-js/DocTranslator_1.0.0/taskpane.html`。旧的 `tests/live-com-smoke.ps1` 还会检查已注册插件、尝试联网并改写当前用户的 DPAPI 配置文件，仅限使用可丢弃的测试配置。
 

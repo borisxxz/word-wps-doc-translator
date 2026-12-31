@@ -22,16 +22,21 @@
     return { app: app, doc: doc };
   }
 
+  // An object coerced to "[object Object]" or a rounded 64-bit Number can
+  // accidentally identify more than one document. Keep exact strings intact.
+  function identityToken(value) {
+    if (typeof value === 'string') return value === value.trim() && value !== '0' ? value : '';
+    if (typeof value === 'bigint' || Number.isSafeInteger(value)) return value ? String(value) : '';
+    return '';
+  }
+
   function documentId(doc) {
-    try {
-      var id = String(doc.DocID || '');
-      return id === '0' ? '' : id;
-    } catch (e) { return ''; }
+    try { return identityToken(doc.DocID); } catch (e) { return ''; }
   }
 
   function windowId(win, path) {
     try {
-      var handle = String(win.Hwnd || '');
+      var handle = identityToken(win.Hwnd);
       if (/^-?[1-9]\d*$/.test(handle) && String(win.Document.FullName) === path) return handle;
     } catch (e) { }
     return '';
@@ -483,6 +488,14 @@
       return { ok: true };
     }
 
+    // A failed rescan must expire old units too, even if there is no active
+    // document or the batch is rejected before we read the first paragraph.
+    var generation;
+    if (method === 'doc.scanUnits') {
+      generation = ++scanGeneration;
+      unitMap = Object.create(null);
+      scannedDocument = null;
+    }
     var ctx = getActiveDoc();
     var app = ctx.app;
     var doc = ctx.doc;
@@ -510,11 +523,7 @@
     }
 
     if (method === 'doc.scanUnits') {
-      // A new scan invalidates previous ids immediately, even if it never completes.
-      unitMap = Object.create(null);
-      scannedDocument = null;
       var nextMap = Object.create(null);
-      var generation = ++scanGeneration;
       var target = identifyDocument(doc);
       function finishScan() {
         ensureSameDoc(getActiveDoc().doc, target);
