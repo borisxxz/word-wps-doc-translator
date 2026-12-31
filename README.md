@@ -117,7 +117,7 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 回写保护（主分支，尚未发版）
 
-批量翻译在写入前检查段落原文。等待期间改过的段落、过期的扫描结果和空白译文会记为失败，后续段落可继续处理。若原文已修改，请用「选区翻译」重新扫描修改后的段落。重试失败段时选择「直接替换原文」也需要确认。此检查针对文本，无法识别纯格式修改。
+批量翻译在扫描前后核对活动文档，写入前再次核对文档、段落内容和中止状态。仅勾选「正文」会跳过表格。切换文档后，请先切回原文档再定位或重试失败段。若原文已修改，请用「翻译选中区域」重新扫描修改后的段落。过期的扫描结果和空白译文会记为失败，后续段落可继续处理。重试失败段时选择「直接替换原文」也需要确认。此检查针对文本，无法识别纯格式修改。
 
 - 在窗格中点击「中止翻译」或按 Esc 可停止当前批次。Windows COM 功能区的「中止全部翻译」作用于当前应用内所有文档窗格的批量任务。已经写入的段落需要单独撤销。
 - 等待划词翻译时清空或修改原文，旧译文不会重新填入或自动复制。用划词助手替换选区时，请只选一个单元格内的文字。无法确认段落或单元格边界时，插件停止该次写入。
@@ -125,14 +125,23 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 运行测试
 
-Node 测试用内存中的 WPS 宿主检查启动命令、翻译中止、迟到的响应、段落定位与单元格边界。双架构构建后运行 `tests/native-arch-smoke.ps1 -RequireX86`，用内存中的文档模拟 Word 回写，检查同名文档切换、同长度编辑、过期编号、空白译文、位置变化和单元格尾标记。真实 Word 和 WPS 的表格、修订、撤销及重试确认仍需在隔离的宿主环境验收。
+Node 测试使用模拟的 WPS 宿主和本机回环。Windows 双架构测试通过内存文档验证回写保护，无需安装 Office。
 
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/translator-engine.test.js tests/proxy.test.mjs
-powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
-powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
+.\build.ps1 -RequireX86
+.\tests\native-arch-smoke.ps1 -RequireX86
 ```
+
+**隔离环境中的离线实测**需要 Windows 和相应的桌面宿主。构建后，脚本会单独编译测试程序，使用实际的 WinForms 面板代码和本机 Rust 核心，用内存替换配置、日志和翻译服务。脚本核对新建的隐藏实例及窗口所属进程，在两个临时目录中创建同名的两列表格文档，检查切换、中止、失败段定位、划词助手、修订和单次撤销。测试无需注册插件。
+
+```powershell
+.\tests\offline-com-smoke.ps1 -HostApp Word
+.\tests\offline-com-smoke.ps1 -HostApp WPS
+```
+
+安装了 Edge 和 `playwright-core` 时，可用 `node tests/pane-edge.cjs` 检查独立面板的键盘顺序和窄窗布局，也可在命令末尾指定构建后的 `dist/wps-js/DocTranslator_1.0.0/taskpane.html`。旧的 `tests/live-com-smoke.ps1` 还会检查已注册插件、尝试联网并改写当前用户的 DPAPI 配置文件，仅限使用可丢弃的测试配置。
 
 ---
 

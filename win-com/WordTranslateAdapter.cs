@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace DocTranslatorAddIn
@@ -17,8 +18,8 @@ namespace DocTranslatorAddIn
         private readonly Dictionary<string, dynamic> _unitRanges = new Dictionary<string, dynamic>();
         private readonly Dictionary<string, string> _unitSources = new Dictionary<string, string>();
         private long _scanGeneration;
-        private string _scannedDocKey = "";
-        private object _scannedDocument;
+        private DocumentIdentity _scannedDocument;
+        private bool _scanning;
         private bool _externalUndoActive;
 
         public WordTranslateAdapter(object application)
@@ -44,7 +45,6 @@ namespace DocTranslatorAddIn
             foreach (var kv in _unitRanges) ReleaseCom((object)kv.Value);
             _unitRanges.Clear();
             _unitSources.Clear();
-            _scannedDocKey = "";
             _scannedDocument = null;
         }
 
@@ -70,10 +70,43 @@ namespace DocTranslatorAddIn
             return ptrPart + "|" + namePart;
         }
 
-        private bool IsScannedDocument(object doc)
+        // Keep the identity from before confirmation and scanning. Names alone
+        // cannot distinguish a reopened file if COM identity is unavailable.
+        internal sealed class DocumentIdentity
         {
-            return (_scannedDocument == null || ReferenceEquals(_scannedDocument, doc)) &&
-                _scannedDocKey == GetDocKey(doc);
+            private readonly string _key;
+            private readonly object _fallback;
+
+            internal DocumentIdentity(object doc)
+            {
+                _key = GetDocKey(doc);
+                if (_key.StartsWith("|", StringComparison.Ordinal)) _fallback = doc;
+            }
+
+            internal bool Matches(object doc)
+            {
+                return (_fallback == null || ReferenceEquals(_fallback, doc)) && _key == GetDocKey(doc);
+            }
+        }
+
+        private static void RequireDocument(DocumentIdentity expected, object doc)
+        {
+            if (expected == null || !expected.Matches(doc))
+                throw new InvalidOperationException("活动文档已切换，请切回原文档后重试。 / Active document changed. Switch back and retry.");
+        }
+
+        internal DocumentIdentity CheckTranslationTarget(string retryUnitId)
+        {
+            object doc = GetActiveDocument();
+            var target = new DocumentIdentity(doc);
+            EnsureWritableDocument(doc);
+            if (retryUnitId != null)
+            {
+                RequireDocument(_scannedDocument, doc);
+                if (!_unitRanges.ContainsKey(retryUnitId))
+                    throw new InvalidOperationException("段落已失效，请重新扫描。 / Paragraph expired. Rescan the document.");
+            }
+            return target;
         }
 
         private static void EnsureWritableDocument(dynamic doc)
@@ -534,16 +567,35 @@ namespace DocTranslatorAddIn
             }
         }
 
-        private object ScanUnits(Dictionary<string, object> p)
+        internal object ScanUnits(Dictionary<string, object> p, DocumentIdentity expected = null, CancellationToken token = default(CancellationToken))
         {
-            dynamic doc = GetActiveDocument();
-            EnsureWritableDocument(doc);
-            DisposeCachedRanges();
-            _scanGeneration++;
-            _scannedDocKey = GetDocKey(doc);
-            // A name cannot identify a reopened file if COM identity was unavailable.
-            if (_scannedDocKey.StartsWith("|", StringComparison.Ordinal)) _scannedDocument = doc;
+            if (_scanning) throw new InvalidOperationException("正在扫描文档，请稍后重试。 / A scan is already in progress.");
+            token.ThrowIfCancellationRequested();
+            _scanning = true;
+            try
+            {
+                object doc = GetActiveDocument();
+                if (expected == null) expected = new DocumentIdentity(doc);
+                else RequireDocument(expected, doc);
+                EnsureWritableDocument(doc);
+                DisposeCachedRanges();
+                _scanGeneration++;
+                var result = CollectUnits(p, doc, expected, token);
+                // Selection belongs to the application and can change during a COM call.
+                RequireDocument(expected, GetActiveDocument());
+                token.ThrowIfCancellationRequested();
+                _scannedDocument = expected;
+                return result;
+            }
+            finally
+            {
+                if (_scannedDocument == null) DisposeCachedRanges();
+                _scanning = false;
+            }
+        }
 
+        private object CollectUnits(Dictionary<string, object> p, dynamic doc, DocumentIdentity expected, CancellationToken token)
+        {
             List<Tuple<int, int, int>> trRanges;
             Dictionary<string, Tuple<int, int, int>> origRanges;
             HashSet<string> existingTrIds;
@@ -562,6 +614,8 @@ namespace DocTranslatorAddIn
             if (selOnly)
             {
                 dynamic sel = _app.Selection;
+                token.ThrowIfCancellationRequested();
+                RequireDocument(expected, GetActiveDocument());
                 int selType = 0;
                 try { selType = Convert.ToInt32(sel.Type); } catch { }
                 if (selType == 7 || selType == 8)
@@ -588,6 +642,7 @@ namespace DocTranslatorAddIn
                 int pc = Convert.ToInt32(sel.Paragraphs.Count);
                 for (int i = 1; i <= pc; i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     dynamic pr = sel.Paragraphs.Item(i).Range;
                     try { AddUnit(units, "sel_" + i, "selection", "选区 P" + i, pr, incRuns, trRanges, origRanges, existingTrIds); }
                     finally { ReleaseCom((object)pr); }
@@ -601,12 +656,13 @@ namespace DocTranslatorAddIn
                 int idx = 0;
                 for (int i = 1; i <= pc; i++)
                 {
+                    token.ThrowIfCancellationRequested();
                     dynamic pr = doc.Paragraphs.Item(i).Range;
                     try
                     {
                         bool inTable = false;
                         try { inTable = Convert.ToBoolean(pr.Information(12)); } catch { }
-                        if (inTable && incTables) continue;
+                        if (inTable) continue;
                         idx++;
                         AddUnit(units, "body_" + i, "body", "正文 P" + idx, pr, incRuns, trRanges, origRanges, existingTrIds);
                     }
@@ -620,6 +676,7 @@ namespace DocTranslatorAddIn
                 try { tc = Convert.ToInt32(doc.Tables.Count); } catch { }
                 for (int t = 1; t <= tc; t++)
                 {
+                    token.ThrowIfCancellationRequested();
                     dynamic tbl = null;
                     try
                     {
@@ -628,6 +685,7 @@ namespace DocTranslatorAddIn
                         int cellCount = Convert.ToInt32(cells.Count);
                         for (int ci = 1; ci <= cellCount; ci++)
                         {
+                            if (token.IsCancellationRequested) break;
                             dynamic cell = null;
                             try
                             {
@@ -943,7 +1001,8 @@ namespace DocTranslatorAddIn
                 return new Dictionary<string, object> { { "ok", false } };
             try
             {
-                if (!IsScannedDocument(GetActiveDocument()))
+                var scanned = _scannedDocument;
+                if (scanned == null || !scanned.Matches(GetActiveDocument()))
                     return new Dictionary<string, object> { { "ok", false } };
                 int storyType = 1;
                 try { storyType = Convert.ToInt32(rng.StoryType); } catch { }
@@ -951,6 +1010,8 @@ namespace DocTranslatorAddIn
                 {
                     try { _app.ActiveWindow.View.SeekView = (storyType == 6 || storyType == 7 || storyType == 10) ? 9 : 10; } catch { }
                 }
+                if (!scanned.Matches(GetActiveDocument()) || !_unitRanges.ContainsKey(unitId))
+                    return new Dictionary<string, object> { { "ok", false } };
                 rng.Select();
                 _app.ActiveWindow.ScrollIntoView(rng, true);
                 return new Dictionary<string, object> { { "ok", true } };
@@ -980,8 +1041,9 @@ namespace DocTranslatorAddIn
                 throw new InvalidOperationException(message);
         }
 
-        private object ApplyTranslation(Dictionary<string, object> p)
+        internal object ApplyTranslation(Dictionary<string, object> p, CancellationToken token = default(CancellationToken))
         {
+            token.ThrowIfCancellationRequested();
             dynamic doc = GetActiveDocument();
             EnsureWritableDocument(doc);
             string unitId = GetStr(p, "unitId");
@@ -993,8 +1055,8 @@ namespace DocTranslatorAddIn
             if (!_unitRanges.TryGetValue(unitId, out origRng) || origRng == null)
                 return new Dictionary<string, object> { { "ok", false } };
 
-            if (!IsScannedDocument((object)doc))
-                throw new InvalidOperationException("当前活动文档已切换，已停止写入以避免误写其他文档。");
+            var scanned = _scannedDocument;
+            RequireDocument(scanned, (object)doc);
 
             // Normalize CRLF, bare CR, and LF -> vertical tab (\v) so paragraph bookmarks are never split unexpectedly
             string translatedText = GetStr(payload, "translatedText").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
@@ -1035,12 +1097,26 @@ namespace DocTranslatorAddIn
             int origSpanLen = insertPos - origStart;
             string tagId = Guid.NewGuid().ToString("N").Substring(0, 10);
 
+            // Calls to Word/WPS (including SetRange and suspending revisions) can
+            // re-enter the pane. Check again immediately before the first mutation.
+            Action checkWrite = () =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_unitRanges.ContainsKey(unitId) || Convert.ToString(origRng.Text) != source ||
+                    Convert.ToInt32(origRng.Start) != origStart || Convert.ToInt32(origRng.End) != origEnd)
+                    throw new InvalidOperationException("原文已修改，请重新扫描 / Source changed. Rescan document.");
+                RequireDocument(scanned, GetActiveDocument());
+                token.ThrowIfCancellationRequested();
+            };
+
             bool prevUpdate = true;
             bool prevTrack = false;
             bool undoStarted = false;
             try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
-            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+            // WPS can put the revision toggle on its own undo step. Keep both
+            // disabling and restoring tracking within the same record as the text.
             try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译"); undoStarted = true; } } catch { }
+            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
 
             try
             {
@@ -1050,6 +1126,7 @@ namespace DocTranslatorAddIn
                     try
                     {
                         targetRng.SetRange(origStart, insertPos);
+                        checkWrite();
                         targetRng.Text = translatedText;
                         if (visualStyle == "color") { try { targetRng.Font.Color = HexToWordColor(transColor); } catch { } }
                         else if (visualStyle == "highlight") { try { targetRng.HighlightColorIndex = NameToHighlightIndex(hlColor); } catch { } }
@@ -1066,6 +1143,7 @@ namespace DocTranslatorAddIn
                     try
                     {
                         insRng.SetRange(origStart, origStart);
+                        checkWrite();
                         insRng.Text = translatedText + "\r";
 
                         trTextRng = origRng.Duplicate;
@@ -1097,6 +1175,7 @@ namespace DocTranslatorAddIn
                 try
                 {
                     belowIns.SetRange(insertPos, insertPos);
+                    checkWrite();
                     belowIns.Text = "\r" + translatedText;
 
                     int trTextStart = insertPos + 1;
@@ -1125,8 +1204,8 @@ namespace DocTranslatorAddIn
             }
             finally
             {
-                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
                 if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
                 try { _app.ScreenUpdating = prevUpdate; } catch { }
             }
 
@@ -1561,6 +1640,7 @@ namespace DocTranslatorAddIn
         private object ReplaceSelection(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
+            var target = new DocumentIdentity((object)doc);
             EnsureWritableDocument(doc);
             int selStart = 0, selEnd = 0;
             try { selStart = Convert.ToInt32(_app.Selection.Start); selEnd = Convert.ToInt32(_app.Selection.End); } catch { }
@@ -1571,22 +1651,23 @@ namespace DocTranslatorAddIn
             {
                 bool undoStarted = false;
                 bool prevTrack = false;
-                try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-                try { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } catch { }
                 dynamic r = null;
                 try
                 {
                     r = _app.Selection.Range.Duplicate;
                     string rawSel = Convert.ToString(r.Text) ?? "";
                     TrimRangeEnd(r, rawSel);
+                    try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } } catch { }
+                    try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+                    RequireDocument(target, GetActiveDocument());
                     r.Text = text;
                     r.Select();
                 }
                 finally
                 {
                     ReleaseCom((object)r);
-                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
                     if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
+                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
                 }
             }
             return new Dictionary<string, object> { { "ok", true } };

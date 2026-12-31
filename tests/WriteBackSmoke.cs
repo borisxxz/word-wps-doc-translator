@@ -11,10 +11,12 @@ public sealed class WriteBackSmoke
     public string Name = "Fixture";
     private string _text = "Original";
     public int CellStep;
+    private int _writes;
+    private Action _onScan, _onSetRange;
     public string Text
     {
         get { return CellStep == 0 ? _text : _text.Substring(0, End); }
-        set { _text = CellStep == 0 ? value : value + _text.Substring(End); }
+        set { _writes++; _text = CellStep == 0 ? value : value + _text.Substring(End); }
     }
     public void MoveEnd(int unit, int count)
     {
@@ -24,8 +26,17 @@ public sealed class WriteBackSmoke
     public bool Final, ReadOnly, TrackRevisions, ScreenUpdating = true;
     public bool Selected;
     public void Select() { Selected = true; }
-    public WriteBackSmoke Item(int index) { return this; }
-    public void SetRange(int start, int end) { Start = start; End = end; }
+    public WriteBackSmoke Item(int index)
+    {
+        if (_onScan != null) _onScan();
+        return this;
+    }
+    public void SetRange(int start, int end)
+    {
+        Start = start;
+        End = end;
+        if (_onSetRange != null) _onSetRange();
+    }
 
     private static string Scan(WordTranslateAdapter adapter)
     {
@@ -49,6 +60,24 @@ public sealed class WriteBackSmoke
         host.ActiveDocument = host.Documents = host.Selection = host.Paragraphs = host.Range = host.Duplicate = host;
         using (var adapter = new WordTranslateAdapter(host))
         {
+            host._onScan = () => host.ActiveDocument = new WriteBackSmoke();
+            try { Scan(adapter); throw new Exception("Returned units after switching during scan"); }
+            catch (InvalidOperationException ex) { if (!ex.Message.Contains("Active document changed")) throw; }
+            host._onScan = null;
+            host.ActiveDocument = host;
+            string scanned = Scan(adapter);
+            host.TrackRevisions = true;
+            host._onSetRange = () => host.ActiveDocument = new WriteBackSmoke();
+            try { Write(adapter, scanned, "Late"); throw new Exception("Switched during write preparation"); }
+            catch (InvalidOperationException ex) { if (!ex.Message.Contains("Active document changed")) throw; }
+            host.ActiveDocument = host;
+            host._onSetRange = () => host._text = "Edited!!";
+            try { Write(adapter, scanned, "Late"); throw new Exception("Overwrote text edited during write preparation"); }
+            catch (InvalidOperationException ex) { if (!ex.Message.Contains("Source changed")) throw; }
+            if (host._writes != 0 || host.Text != "Edited!!" || !host.TrackRevisions || !host.ScreenUpdating)
+                throw new Exception("Late write or leaked document state");
+            host._onSetRange = null;
+            host._text = "Original";
             string first = Scan(adapter);
             host.ActiveDocument = new WriteBackSmoke();
             bool switched = false;

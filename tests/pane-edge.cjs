@@ -5,6 +5,35 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
+async function checkTranslationKeys(page, lang) {
+  const ids = [
+    'btnLangToggle', 'tab-translate', 'btnGoConfig', 'selActiveProfile',
+    'selSrcLang', 'btnSwapLang', 'selTgtLang', 'btnTranslateAll', 'btnTranslateSel',
+    'btnViewBilingual', 'btnViewSource', 'btnViewTarget', 'btnExportTarget', 'btnExportBilingual', 'btnRestore'
+  ];
+  await page.keyboard.press('Shift+Tab'); // active translation tab -> language toggle
+  for (const id of ids) {
+    if (id !== ids[0]) await page.keyboard.press('Tab');
+    const focus = await page.evaluate(() => {
+      const el = document.activeElement;
+      const rect = el.getBoundingClientRect();
+      const viewport = el.closest('.panel-scroll')?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
+      return { id: el.id, visible: el.matches(':focus-visible') && rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1 };
+    });
+    assert.deepEqual(focus, { id, visible: true }, lang + ' keyboard focus on ' + id);
+  }
+  const dialog = page.waitForEvent('dialog');
+  const enter = page.keyboard.press('Enter');
+  const confirm = await dialog;
+  await confirm.dismiss();
+  await enter;
+  assert.equal(confirm.type(), 'confirm');
+  assert.match(await page.locator('#statusText').textContent(), /已取消还原|Restoration cancelled/);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'btnRestore');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'btnExportBilingual');
+}
+
 async function check() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -21,11 +50,13 @@ async function check() {
     for (const lang of ['zh-CN', 'en-US']) {
       if (lang === 'en-US') await page.click('#btnLangToggle');
       assert.equal(await page.locator('html').getAttribute('lang'), lang);
-      for (const width of [390, 320, 270]) {
-        await page.setViewportSize({ width, height: 760 });
-        await page.emulateMedia({ colorScheme: width === 320 ? 'dark' : 'light' });
+      for (const width of [540, 460, 390, 320, 270]) {
+        await page.setViewportSize({ width, height: width === 270 ? 460 : 760 });
+        await page.emulateMedia({ colorScheme: width === 320 ? 'dark' : 'light', forcedColors: width === 270 ? 'active' : 'none' });
         await active.focus();
         await page.keyboard.press('Home');
+        await checkTranslationKeys(page, lang);
+        await active.focus();
         for (const tab of ['translate', 'helper', 'engines', 'glossary']) {
           assert.equal(await active.getAttribute('data-tab'), tab);
           assert.equal(await active.evaluate(el => el === document.activeElement), true);
@@ -48,7 +79,7 @@ async function check() {
     await page.click('#btnGoConfig');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'selEditProfile');
     assert.deepEqual(errors, []);
-    console.log('PASS: 24 pane/locale/width combinations, keyboard focus, offline resources');
+    console.log('PASS: 40 pane/locale/width combinations, keyboard order, restore cancellation, offline resources');
   } finally {
     await browser.close();
   }

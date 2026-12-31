@@ -5,7 +5,6 @@
   var TR_PREFIX = '_DT_TR_';
   var unitMap = Object.create(null);
   var scanGeneration = 0;
-  var scannedDocKey = '';
   var scannedDocument = null;
   var explicitUndoDepth = 0;
 
@@ -30,22 +29,26 @@
     } catch (e) { return ''; }
   }
 
-  function getDocKey(doc) {
+  function identifyDocument(doc) {
     var full = '';
     try { full = String(doc.FullName || ''); } catch (e) { }
     if (!full) {
       try { full = String(doc.Name || ''); } catch (e) { }
     }
-    return full + '|' + documentId(doc);
+    var id = documentId(doc);
+    return { key: full + '|' + id, fallback: id ? null : doc };
   }
 
-  function ensureSameDoc(doc) {
-    if (!scannedDocKey) return;
-    var cur = getDocKey(doc);
+  function ensureSameDoc(doc, expected) {
+    if (!expected) return;
     // Some WPS hosts omit DocID. A name alone also matches a reopened file.
-    if (cur !== scannedDocKey || (scannedDocument && doc !== scannedDocument)) {
-      throw new Error('当前活动文档已切换，已停止写入以防错位 / Active document changed; aborted to protect document.');
+    if (identifyDocument(doc).key !== expected.key || (expected.fallback && doc !== expected.fallback)) {
+      throw new Error('活动文档已切换，请切回原文档后重试。 / Active document changed. Switch back and retry.');
     }
+  }
+
+  function checkBatch(batch) {
+    if (batch && batch.aborted) throw new Error('已中止翻译 / Translation cancelled');
   }
 
   function checkWritable(app, doc) {
@@ -95,14 +98,6 @@
         }
       } catch (e) { }
 
-      try {
-        prevTrack = !!doc.TrackRevisions;
-        if (prevTrack) {
-          doc.TrackRevisions = false;
-          changedTrack = true;
-        }
-      } catch (e) { }
-
       if (undoLabel && explicitUndoDepth === 0) {
         try {
           undoRec = app.UndoRecord;
@@ -113,13 +108,22 @@
         } catch (e) { startedUndo = false; }
       }
 
+      // WPS may otherwise record restoring tracking as a separate undo step.
+      try {
+        prevTrack = !!doc.TrackRevisions;
+        if (prevTrack) {
+          doc.TrackRevisions = false;
+          changedTrack = true;
+        }
+      } catch (e) { }
+
       return fn();
     } finally {
-      if (startedUndo && undoRec) {
-        try { undoRec.EndCustomRecord(); } catch (e) { }
-      }
       if (changedTrack) {
         try { doc.TrackRevisions = prevTrack; } catch (e) { }
+      }
+      if (startedUndo && undoRec) {
+        try { undoRec.EndCustomRecord(); } catch (e) { }
       }
       if (changedUpdating) {
         try { app.ScreenUpdating = prevUpdating; } catch (e) { }
@@ -430,7 +434,7 @@
     } catch (e) { }
   }
 
-  function invoke(method, params) {
+  function invoke(method, params, batch) {
     params = params || {};
     if (method === 'secrets.load') {
       try {
@@ -455,8 +459,15 @@
     var ctx = getActiveDoc();
     var app = ctx.app;
     var doc = ctx.doc;
+    checkBatch(batch);
+    if (batch) ensureSameDoc(doc, batch.target);
 
     if (method === 'doc.checkWritable') {
+      if (batch) batch.target = identifyDocument(doc);
+      if (params.retryUnitId) {
+        ensureSameDoc(doc, scannedDocument);
+        if (!unitMap[params.retryUnitId]) throw new Error('段落已失效，请重新扫描。 / Paragraph expired. Rescan the document.');
+      }
       return checkWritable(app, doc);
     }
 
@@ -472,10 +483,20 @@
     }
 
     if (method === 'doc.scanUnits') {
+      // A new scan invalidates previous ids immediately, even if it never completes.
       unitMap = Object.create(null);
-      scanGeneration++;
-      scannedDocKey = getDocKey(doc);
-      scannedDocument = documentId(doc) ? null : doc;
+      scannedDocument = null;
+      var nextMap = Object.create(null);
+      var generation = ++scanGeneration;
+      var target = identifyDocument(doc);
+      function finishScan() {
+        ensureSameDoc(getActiveDoc().doc, target);
+        checkBatch(batch);
+        if (generation !== scanGeneration) throw new Error('扫描已过期，请重试。 / Scan expired. Please retry.');
+        unitMap = nextMap;
+        scannedDocument = target;
+        return { units: units };
+      }
       var trList = getBookmarks(doc, TR_PREFIX).map(function (b) {
         return { id: String(b.Name).slice(TR_PREFIX.length), st: Number(b.Range.StoryType), s: Number(b.Range.Start), e: Number(b.Range.End) };
       });
@@ -501,8 +522,8 @@
         var raw = String(rng.Text || '');
         var text = cleanText(raw);
         if (!text) return;
-        id = scanGeneration + '_' + id;
-        unitMap[id] = { range: rng.Duplicate, source: raw };
+        id = generation + '_' + id;
+        nextMap[id] = { range: rng.Duplicate, source: raw };
         units.push({
           id: id, storyType: storyType, locationLabel: label, text: text,
           alreadyTranslated: isDone(rng),
@@ -511,9 +532,12 @@
       }
 
       if (params.selectionOnly) {
-        for (var sp = 1; sp <= app.Selection.Paragraphs.Count; sp++)
-          pushUnit('sel_' + sp, 'selection', '选区 P' + sp, app.Selection.Paragraphs.Item(sp).Range);
-        return { units: units };
+        var selection = app.Selection;
+        ensureSameDoc(getActiveDoc().doc, target);
+        checkBatch(batch);
+        for (var sp = 1; sp <= selection.Paragraphs.Count; sp++)
+          pushUnit('sel_' + sp, 'selection', '选区 P' + sp, selection.Paragraphs.Item(sp).Range);
+        return finishScan();
       }
 
       if (params.body !== false) {
@@ -522,7 +546,7 @@
           var pr = doc.Paragraphs.Item(i).Range;
           var inTbl = false;
           try { inTbl = !!pr.Information(12); } catch (e) { }
-          if (inTbl && params.tables !== false) continue;
+          if (inTbl) continue;
           bIdx++;
           pushUnit('body_' + i, 'body', '正文 P' + bIdx, pr);
         }
@@ -585,11 +609,11 @@
           }
         } catch (e) { }
       }
-      return { units: units };
+      return finishScan();
     }
 
     if (method === 'doc.selectUnit') {
-      ensureSameDoc(doc);
+      ensureSameDoc(doc, scannedDocument);
       var targetRng = unitMap[params.unitId] && unitMap[params.unitId].range;
       if (!targetRng) return { ok: false };
       try {
@@ -599,6 +623,8 @@
         } else {
           try { if (Number(app.ActiveWindow.ActivePane.View.SeekView) !== 0) app.ActiveWindow.ActivePane.View.SeekView = 0; } catch (eSeek2) { }
         }
+        ensureSameDoc(getActiveDoc().doc, scannedDocument);
+        if (!unitMap[params.unitId]) return { ok: false };
         targetRng.Select();
         app.ActiveWindow.ScrollIntoView(targetRng, true);
         return { ok: true };
@@ -606,7 +632,7 @@
     }
 
     if (method === 'doc.applyTranslation') {
-      ensureSameDoc(doc);
+      ensureSameDoc(doc, scannedDocument);
       ensureWritableDoc(app, doc);
       var unit = unitMap[params.unitId];
       var pl = params.payload || {};
@@ -633,9 +659,19 @@
         var cleanLen = insPos - origStart;
         var tagId = Date.now().toString(36) + Math.floor(Math.random() * 10000).toString(36);
 
+        function checkWrite() {
+          if (unitMap[params.unitId] !== unit || String(origRng.Text || '') !== raw ||
+              Number(origRng.Start) !== origStart || Number(origRng.End) !== origEnd) {
+            throw new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
+          }
+          ensureSameDoc(getActiveDoc().doc, scannedDocument);
+          checkBatch(batch);
+        }
+
         if (pl.placement === 'replace') {
           var rRng = origRng.Duplicate;
           rRng.SetRange(origStart, insPos);
+          checkWrite();
           rRng.Text = text;
           if (pl.visualStyle === 'color') try { rRng.Font.Color = hexToWordColor(pl.translationColor); } catch (e) { }
           else if (pl.visualStyle === 'highlight') try { rRng.HighlightColorIndex = nameToHl(pl.highlightColor); } catch (e) { }
@@ -646,6 +682,7 @@
         if (pl.placement === 'above') {
           var ab = origRng.Duplicate;
           ab.SetRange(origStart, origStart);
+          checkWrite();
           ab.Text = text + '\r';
           var abTxt = origRng.Duplicate; abTxt.SetRange(origStart, origStart + text.length);
           var abPara = origRng.Duplicate; abPara.SetRange(origStart, origStart + text.length + 1);
@@ -662,6 +699,7 @@
         // Default: below
         var ins = origRng.Duplicate;
         ins.SetRange(insPos, insPos);
+        checkWrite();
         ins.Text = '\r' + text;
 
         var trStart = insPos + 1;
@@ -788,17 +826,18 @@
     }
 
     if (method === 'doc.replaceSelection') {
+      var originalDoc = identifyDocument(doc);
       ensureWritableDoc(app, doc);
       var sel = app.Selection;
       if (Number(sel.End) <= Number(sel.Start)) {
         throw new Error('请先在文档中选中要替换的文本 / Please select text in the document first.');
       }
+      var selected = sel.Range.Duplicate;
+      trimRangeEnd(selected, String(selected.Text || ''));
       return withDocBatch(app, doc, '替换选中译文', function () {
-        var rng = sel.Range.Duplicate;
-        var rawSel = String(rng.Text || '');
-        trimRangeEnd(rng, rawSel);
-        rng.Text = sanitizeParagraphText(params.text || '');
-        try { rng.Select(); } catch (e) { }
+        ensureSameDoc(getActiveDoc().doc, originalDoc);
+        selected.Text = sanitizeParagraphText(params.text || '');
+        try { selected.Select(); } catch (e) { }
         return { ok: true };
       });
     }

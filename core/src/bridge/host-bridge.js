@@ -155,7 +155,7 @@
       });
     }
 
-    function call(method, params) {
+    function call(method, params, batch) {
       if (hostType === 'win-com') {
         return new Promise(function (resolve, reject) {
           var id = 'req_' + (nextId++);
@@ -168,7 +168,8 @@
       }
       if (hostType === 'wps-js') {
         return Promise.resolve().then(function () {
-          return window.WpsTranslateHost.invoke(method, params || {});
+          // The live cancellation flag and document reference stay in this JS context.
+          return window.WpsTranslateHost.invoke(method, params || {}, batch);
         });
       }
       return invokeMock(method, params || {});

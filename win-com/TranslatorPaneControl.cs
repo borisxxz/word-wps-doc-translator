@@ -1075,8 +1075,17 @@ namespace DocTranslatorAddIn
                 int idx = _lstFailed.SelectedIndex;
                 if (_adapter != null && idx >= 0 && idx < _failedUnitIds.Count)
                 {
-                    try { _adapter.HandleSyncRpc("doc.selectUnit", new Dictionary<string, object> { { "unitId", _failedUnitIds[idx] } }); }
-                    catch { }
+                    try
+                    {
+                        var result = _adapter.HandleSyncRpc("doc.selectUnit", new Dictionary<string, object> { { "unitId", _failedUnitIds[idx] } }) as Dictionary<string, object>;
+                        if (!ReadBool(result, "ok", false))
+                        {
+                            // Let the same row fire again once the user returns to the original document.
+                            _lstFailed.ClearSelected();
+                            SetStatus(_isZh ? "无法定位该段，请切回原文档或重新扫描。" : "Cannot locate the paragraph. Return to the original document or rescan.", true);
+                        }
+                    }
+                    catch (Exception ex) { _lstFailed.ClearSelected(); SetStatus(ex.Message, true); }
                 }
             };
 
@@ -2496,6 +2505,7 @@ namespace DocTranslatorAddIn
                 try
                 {
                     var httpResp = await NativeHttpProxy.SendAsync(reqSpec, ct, timeoutMs).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
                     int status = Convert.ToInt32(httpResp["status"]);
                     string body = Convert.ToString(httpResp["body"]);
                     int retryAfterMs = httpResp.ContainsKey("retryAfterMs") ? Convert.ToInt32(httpResp["retryAfterMs"]) : 0;
@@ -2703,8 +2713,8 @@ namespace DocTranslatorAddIn
                 var profile = new Dictionary<string, object>(profileRef);
                 string pType = GetStr(profile, "type", "microsoft-free");
 
-                try { _adapter.HandleSyncRpc("doc.checkWritable", null); }
-                catch (Exception wEx) { SetStatus(wEx.Message, true); return; }
+                string retryId = retryUnits != null && retryUnits.Count > 0 ? GetStr(retryUnits[0], "id") : null;
+                var target = _adapter.CheckTranslationTarget(retryId);
                 ct.ThrowIfCancellationRequested();
 
                 string srcLang = SelectedLangCode(_cboSrcLang, true);
@@ -2734,14 +2744,14 @@ namespace DocTranslatorAddIn
                 if (retryUnits != null) units = retryUnits;
                 else
                 {
-                    var scan = _adapter.HandleSyncRpc("doc.scanUnits", new Dictionary<string, object>
+                    var scan = _adapter.ScanUnits(new Dictionary<string, object>
                     {
                         { "selectionOnly", selectionOnly },
                         { "body", _chkBody.Checked }, { "tables", _chkTables.Checked },
                         { "headers", _chkHeaders.Checked }, { "footers", _chkFooters.Checked },
                         { "textBoxes", _chkTextBoxes.Checked }, { "footnotes", _chkFootnotes.Checked },
                         { "includeRuns", preserveInline }
-                    }) as Dictionary<string, object>;
+                    }, target, ct) as Dictionary<string, object>;
                     units = new List<Dictionary<string, object>>();
                     var raw = scan != null && scan.ContainsKey("units") ? scan["units"] as IEnumerable : null;
                     if (raw != null) foreach (var o in raw) if (o is Dictionary<string, object>) units.Add((Dictionary<string, object>)o);
@@ -2944,7 +2954,7 @@ namespace DocTranslatorAddIn
                             {
                                 await MarshalToUiAsync(() =>
                                 {
-                                    var result = _adapter.HandleSyncRpc("doc.applyTranslation", new Dictionary<string, object>
+                                    var result = _adapter.ApplyTranslation(new Dictionary<string, object>
                                     {
                                         { "unitId", u["id"] },
                                         { "payload", new Dictionary<string, object>
@@ -2954,7 +2964,7 @@ namespace DocTranslatorAddIn
                                                 { "translationColor", _translationHexColor }, { "highlightColor", hlColor }, { "stripNumbering", stripNum }
                                             }
                                         }
-                                    }) as Dictionary<string, object>;
+                                    }, ct) as Dictionary<string, object>;
                                     if (result == null || !result.ContainsKey("ok") || !object.Equals(result["ok"], true))
                                         throw new InvalidOperationException("未写入译文，请检查原文并重新扫描 / Write failed. Rescan document.");
                                 }, ct).ConfigureAwait(false);

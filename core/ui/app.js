@@ -610,6 +610,7 @@
     $('runControlsRow').style.display = (isRunning || state.lastFailedUnits.length > 0) ? 'grid' : 'none';
     $('btnAbort').style.display = isRunning ? 'inline-flex' : 'none';
     $('btnRetryFailed').style.display = (!isRunning && state.lastFailedUnits.length > 0) ? 'inline-flex' : 'none';
+    $('failedLogBox').style.display = (!isRunning && state.lastFailedUnits.length > 0) ? 'flex' : 'none';
   }
 
   function abortTranslation() {
@@ -647,8 +648,11 @@
     $('progressFill').style.width = '0%';
     $('progressFill').parentNode.setAttribute('aria-valuenow', '0');
     $('progressPct').textContent = '0%';
-    $('failedLogBox').style.display = 'none';
-    $('failedLogBox').innerHTML = '';
+    // Preserve location buttons if a retry is refused before it starts.
+    if (!retryUnits) {
+      state.lastFailedUnits = [];
+      $('failedLogBox').innerHTML = '';
+    }
     var batch = { aborted: false, runner: null };
     state.batch = batch;
     setRunningUI(true);
@@ -660,7 +664,7 @@
       if (batch.aborted) throw new Error(i18n.t('statusAborted', { t: 0 }));
     }
 
-    bridge.call('doc.checkWritable', {}).then(function (wRes) {
+    bridge.call('doc.checkWritable', { retryUnitId: retryUnits && retryUnits[0].id }, batch).then(function (wRes) {
       checkCancellation();
       if (wRes && wRes.ok === false) throw new Error(wRes.reason || 'Document is not writable');
       if (retryUnits) return retryUnits;
@@ -673,7 +677,7 @@
         textBoxes: $('scopeTextBoxes').checked,
         footnotes: $('scopeFootnotes').checked,
         includeRuns: $('chkPreserveInline').checked
-      }).then(function (r) { return (r && r.units) || []; });
+      }, batch).then(function (r) { return (r && r.units) || []; });
     }).then(function (units) {
       checkCancellation();
       if (!units.length) {
@@ -681,14 +685,14 @@
         return;
       }
 
-      return bridge.call('doc.beginUndoGroup', { label: '文档批量翻译' }).then(function (r) {
+      return bridge.call('doc.beginUndoGroup', { label: '文档批量翻译' }, batch).then(function (r) {
         undoOpened = !r || r.ok !== false;
-      }).catch(function () {}).then(function () {
+      }).then(function () {
         checkCancellation();
         var runner = Queue.createTranslationRunner({
           httpRequest: function (request) { return httpForward(request, 'batch'); },
           applyTranslation: function (unit, payload) {
-            return bridge.call('doc.applyTranslation', { unitId: unit.id, payload: payload });
+            return bridge.call('doc.applyTranslation', { unitId: unit.id, payload: payload }, batch);
           }
         });
         batch.runner = runner;
@@ -727,14 +731,16 @@
         var failBox = $('failedLogBox');
         failBox.innerHTML = '';
         if (finalStats.failedUnits.length > 0) {
-          failBox.style.display = 'flex';
           finalStats.failedUnits.forEach(function (f) {
             var btn = document.createElement('button');
             btn.className = 'fail-item';
             btn.textContent = '[' + f.unit.locationLabel + '] ' + f.error;
             btn.title = isZh ? '点击定位到该段落' : 'Click to locate paragraph';
             btn.onclick = function () {
-              bridge.call('doc.selectUnit', { unitId: f.unit.id }).catch(function () {});
+              bridge.call('doc.selectUnit', { unitId: f.unit.id }).then(function (result) {
+                if (!result || !result.ok) setStatus(isZh ? '无法定位该段，请切回原文档或重新扫描。' :
+                  'Cannot locate the paragraph. Return to the original document or rescan.', 'err');
+              }).catch(function (e) { setStatus(e.message, 'err'); });
             };
             failBox.appendChild(btn);
           });
@@ -924,7 +930,7 @@
         $('txtHelperSrc').value = txt;
         $('helperCharCount').textContent = txt.length + (isZh ? ' 字' : ' chars');
         if ($('chkGrabAutoTr').checked) runQuickTranslate();
-      }).catch(function (e) { setStatus(e.message, 'err'); });
+      }).catch(function (e) { if (revision === state.helperRevision) setStatus(e.message, 'err'); });
     };
     $('btnQuickTranslate').onclick = runQuickTranslate;
     $('btnHelperClear').onclick = function () {

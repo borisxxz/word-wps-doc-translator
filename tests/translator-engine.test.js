@@ -431,12 +431,12 @@ describe('Batch cancellation', () => {
   });
 
   function panel(pauseAt, pendingAction, storageAge = 0, documentId = 'one') {
-    const nodes = {}, events = {}, calls = [];
+    const nodes = {}, events = {}, calls = [], pending = [];
     const element = () => ({
       value: '', textContent: '', options: [{}, {}, {}, {}], style: {},
       classList: { toggle() {}, contains: () => false, add() {}, remove() {} },
       setAttribute() {}, addEventListener(type, fn) { this[type] = fn; },
-      appendChild() {}, parentNode: { setAttribute() {} }
+      appendChild(child) { this.lastChild = child; }, parentNode: { setAttribute() {} }
     });
     const get = id => nodes[id] || (nodes[id] = element());
     const document = {
@@ -444,12 +444,25 @@ describe('Batch cancellation', () => {
       querySelectorAll: () => [], querySelector: element,
       addEventListener: (type, fn) => { events[type] = fn; }
     };
-    let resume;
+    let hostBridge;
+    function connectWps(application) {
+      const context = { Application: application };
+      context.window = context;
+      for (const path of ['../wps-js/wps-translate-adapter.js', '../core/src/bridge/host-bridge.js']) {
+        require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve(path), 'utf8'), context);
+      }
+      hostBridge = context.DocTranslatorBridge.createBridge();
+      return hostBridge;
+    }
     const bridge = {
       on: (type, fn) => { events[type] = fn; },
-      call: async method => {
+      call: async (method, params, batch) => {
         calls.push(method);
-        if (method === pauseAt) await new Promise(resolve => { resume = resolve; });
+        if (method === pauseAt) {
+          const reply = await new Promise((resolve, reject) => pending.push({ resolve, reject, params }));
+          if (reply) return reply;
+        }
+        if (hostBridge && method.startsWith('doc.')) return hostBridge.call(method, params, batch);
         if (method === 'doc.scanUnits') return { units: units('one') };
         if (method === 'http.request') return response('translated');
         return { ok: true };
@@ -461,16 +474,158 @@ describe('Batch cancellation', () => {
     });
     const localStorage = storage(), pluginStorage = storage();
     const window = {
-      localStorage, wps: { PluginStorage: pluginStorage },
+      localStorage, navigator: {}, wps: { PluginStorage: pluginStorage },
       WpsTranslateHost: { activeDocumentId: () => documentId },
       DocTranslatorProviders: Providers, DocTranslatorQueue: Queue, DocTranslatorGlossary: Glossary,
       DocTranslatorI18n: require('../core/src/i18n/messages.js'), DocTranslatorBridge: { createBridge: () => bridge },
       addEventListener() {}
     };
     const script = require('node:fs').readFileSync(require.resolve('../core/ui/app.js'), 'utf8');
-    require('node:vm').runInNewContext(script, { window, document, localStorage });
-    return { window, get, events, calls, localStorage, pluginStorage, resume: () => resume() };
+    require('node:vm').runInNewContext(script, { window, document, localStorage, navigator: window.navigator });
+    return { window, get, events, calls, localStorage, pluginStorage, pending, connectWps, resume: () => pending.shift().resolve() };
   }
+
+  function fixture(side, actions) {
+    let text = 'Right ' + side + '\r\x07';
+    const range = {
+      Start: 0, End: text.length, StoryType: 1,
+      get Text() { return text.slice(this.Start, this.End); },
+      set Text(value) {
+        actions.push('write ' + side);
+        text = text.slice(0, this.Start) + value + text.slice(this.End);
+      },
+      get Duplicate() { return Object.create(this); },
+      MoveEnd() { this.End -= 2; },
+      SetRange(start, end) { this.Start = start; this.End = end; },
+      Select() { actions.push('select ' + side); },
+      Information: () => true
+    };
+    const paragraphs = { Count: 1, Item: () => ({ Range: range }) };
+    return {
+      Name: 'fixture.docx', FullName: '/' + side + '/fixture.docx', DocID: side,
+      TrackRevisions: true, Bookmarks: { Count: 0 }, Paragraphs: paragraphs,
+      selection: { Paragraphs: paragraphs }, contents: () => text
+    };
+  }
+
+  for (const phase of ['scan', 'response', 'write']) {
+    for (const operation of ['abort', 'switch']) {
+      it('WPS panel prevents late writes on ' + operation + ' during ' + phase, async () => {
+        const p = panel('http.request');
+        await tick();
+        const actions = [];
+        const a = fixture('A', actions), b = fixture('B', actions);
+        let updating = true, fired = false;
+        function interrupt() {
+          fired = true;
+          if (operation === 'abort') p.events.keydown({ key: 'Escape' });
+          else app.ActiveDocument = b;
+        }
+        const app = {
+          ActiveDocument: a,
+          ActiveWindow: { ScrollIntoView() {} },
+          get Selection() {
+            if (phase === 'scan') interrupt();
+            return this.ActiveDocument.selection;
+          },
+          get ScreenUpdating() { return updating; },
+          set ScreenUpdating(value) {
+            updating = value;
+            if (phase === 'write' && !value) interrupt();
+          },
+          UndoRecord: { StartCustomRecord() { actions.push('start'); }, EndCustomRecord() { actions.push('end'); } }
+        };
+        p.connectWps(app);
+        p.get('btnTranslateSel').onclick();
+        await tick();
+        if (phase !== 'scan') {
+          assert.equal(p.pending.length, 1);
+          if (phase === 'response') interrupt();
+          p.resume();
+          await tick();
+        }
+        assert.ok(fired && !p.get('btnTranslateAll').disabled);
+        assert.equal(p.calls.filter(c => c === 'http.request').length, phase === 'scan' ? 0 : 1);
+        if (operation === 'switch' && phase !== 'scan') {
+          p.get('failedLogBox').lastChild.onclick();
+          await tick();
+          assert.match(p.get('statusText').textContent, /原文档/);
+          p.get('btnRetryFailed').onclick();
+          await tick();
+          assert.equal(p.pending.length, 0, 'retry must not submit a paragraph under a different document');
+        }
+        assert.deepEqual(actions, phase === 'scan' ? [] : ['start', 'end']);
+        assert.equal(app.ActiveDocument, operation === 'switch' ? b : a);
+        assert.ok(a.TrackRevisions && b.TrackRevisions && updating);
+        assert.equal(a.contents(), 'Right A\r\x07');
+        assert.equal(b.contents(), 'Right B\r\x07');
+        if (operation === 'switch' && phase !== 'scan') {
+          assert.equal(p.get('failedLogBox').style.display, 'flex');
+          app.ActiveDocument = a;
+          p.get('failedLogBox').lastChild.onclick();
+          await tick();
+          assert.deepEqual(actions, ['start', 'end', 'select A']);
+        }
+      });
+    }
+  }
+
+  it('checks the original document before scanning and excludes table cells from body-only scans', async () => {
+    const p = panel('doc.scanUnits');
+    await tick();
+    const app = { ActiveDocument: fixture('A', []) };
+    const bridge = p.connectWps(app);
+    p.get('btnTranslateAll').onclick();
+    await tick();
+    app.ActiveDocument = fixture('B', []);
+    p.resume();
+    await tick();
+    assert.match(p.get('statusText').textContent, /原文档/);
+    assert.ok(!p.calls.includes('http.request'));
+    const scan = await bridge.call('doc.scanUnits', { body: true, tables: false, includeRuns: false });
+    assert.equal(scan.units.length, 0);
+  });
+
+  it('expires previous WPS paragraph ids even if the replacement scan is interrupted', async () => {
+    const actions = [];
+    const a = fixture('A', actions), b = fixture('B', actions);
+    const app = { ActiveDocument: a, Selection: a.selection };
+    const bridge = panel().connectWps(app);
+    const scan = () => bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false });
+    const unitId = (await scan()).units[0].id;
+    Object.defineProperty(app, 'Selection', { get() { app.ActiveDocument = b; return b.selection; } });
+    await assert.rejects(scan(), /Active document changed/);
+    app.ActiveDocument = a;
+    const result = await bridge.call('doc.applyTranslation', {
+      unitId, payload: { translatedText: 'Late', placement: 'replace' }
+    });
+    assert.equal(result.ok, false);
+    assert.equal((await bridge.call('doc.selectUnit', { unitId })).ok, false);
+    assert.deepEqual(actions, []);
+  });
+
+  it('rechecks source text after range preparation for every WPS placement', async () => {
+    for (const placement of ['below', 'above', 'replace']) {
+      const p = panel();
+      const actions = [];
+      const doc = fixture('A', actions);
+      const app = { ActiveDocument: doc, Selection: doc.selection, ScreenUpdating: true };
+      const bridge = p.connectWps(app);
+      const range = doc.Paragraphs.Item(1).Range;
+      const prepare = range.SetRange;
+      range.SetRange = function (start, end) {
+        prepare.call(this, start, end);
+        range.Text = 'Edited!\r\x07';
+      };
+      const scan = await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false });
+      await assert.rejects(bridge.call('doc.applyTranslation', {
+        unitId: scan.units[0].id, payload: { translatedText: 'Late', placement }
+      }), /Source changed/);
+      assert.equal(doc.contents(), 'Edited!\r\x07');
+      assert.deepEqual(actions, ['write A']); // only the user's edit
+      assert.ok(doc.TrackRevisions && app.ScreenUpdating);
+    }
+  });
 
   for (const [phase, cancel] of [
     ['doc.checkWritable', p => p.get('btnAbort').onclick()],
@@ -578,6 +733,48 @@ describe('Batch cancellation', () => {
     assert.equal(p.get('statusText').textContent, '就绪');
   });
 
+  it('keeps the new helper request, clipboard and document batch independent of a cleared request', async () => {
+    const p = panel('http.request');
+    const copied = [];
+    await tick();
+    p.get('chkAutoCopy').checked = true;
+    p.window.navigator.clipboard = { writeText: async value => { copied.push(value); } };
+    p.get('txtHelperSrc').value = 'Old helper input';
+    p.get('btnQuickTranslate').onclick();
+    await tick();
+    p.get('btnHelperClear').onclick();
+    p.get('txtHelperSrc').value = 'New helper input';
+    p.get('btnQuickTranslate').onclick();
+    p.get('btnTranslateAll').onclick();
+    await tick();
+    assert.deepEqual(p.pending.map(req => req.params.group), ['helper', 'helper', 'batch']);
+    const [old, current, batch] = p.pending;
+    old.resolve(response('stale'));
+    await tick();
+    assert.equal(p.get('txtHelperDst').value, '');
+    assert.equal(p.get('btnQuickTranslate').disabled, true);
+    assert.equal(p.get('btnTranslateAll').disabled, true);
+    assert.deepEqual(copied, []);
+    current.resolve(response('fresh'));
+    batch.resolve(response('target'));
+    await tick();
+    assert.equal(p.get('txtHelperDst').value, 'fresh');
+    assert.deepEqual(copied, ['fresh']);
+    assert.equal(p.calls.filter(c => c === 'doc.applyTranslation').length, 1);
+    assert.equal(p.get('btnQuickTranslate').disabled, false);
+    assert.equal(p.get('btnTranslateAll').disabled, false);
+  });
+
+  it('ignores a selection read error that arrives after clearing the helper', async () => {
+    const p = panel('doc.getSelectionText');
+    await tick();
+    p.get('btnGrabSelection').onclick();
+    p.get('btnHelperClear').onclick();
+    p.pending[0].reject(new Error('Stale selection'));
+    await tick();
+    assert.equal(p.get('statusText').textContent, '就绪');
+  });
+
   it('only aborts HTTP belonging to the cancelled batch', async () => {
     const pending = [];
     const sandbox = {
@@ -614,6 +811,32 @@ describe('Batch cancellation', () => {
     invoke('doc.beginUndoGroup');
     invoke('doc.endUndoGroup');
     assert.deepEqual(records, ['start', 'end', 'start', 'end']);
+  });
+
+  it('keeps both WPS revision toggles inside one undo record for standalone and batch writes', async () => {
+    for (const mode of ['selection', 'single', 'batch']) {
+      const actions = [];
+      const doc = fixture('A', actions);
+      let track = true;
+      Object.defineProperty(doc, 'TrackRevisions', {
+        get: () => track, set: value => { track = value; actions.push('track ' + value); }
+      });
+      const range = doc.Paragraphs.Item(1).Range;
+      const bridge = panel().connectWps({
+        ActiveDocument: doc, ScreenUpdating: true,
+        Selection: { ...doc.selection, Range: range, Start: 0, End: range.End },
+        UndoRecord: { StartCustomRecord() { actions.push('start'); }, EndCustomRecord() { actions.push('end'); } }
+      });
+      const scan = await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false });
+      if (mode === 'batch') await bridge.call('doc.beginUndoGroup');
+      if (mode === 'selection') await bridge.call('doc.replaceSelection', { text: 'Target' });
+      else await bridge.call('doc.applyTranslation', {
+        unitId: scan.units[0].id, payload: { translatedText: 'Target', placement: 'replace' }
+      });
+      if (mode === 'batch') await bridge.call('doc.endUndoGroup');
+      assert.deepEqual(actions, ['start', 'track false', 'write A', ...(mode === 'selection' ? ['select A'] : []), 'track true', 'end']);
+      assert.equal(doc.contents(), 'Target\r\x07');
+    }
   });
 
   it('preserves single- and double-step cell endings and refuses unsafe ranges', () => {
