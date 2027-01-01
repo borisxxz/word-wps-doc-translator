@@ -4,10 +4,10 @@ using System.Drawing.Drawing2D;
 
 namespace PluginSetup
 {
-    internal static class SetupConfig
+    // build-installer.ps1 supplies Version along with the executable metadata.
+    internal static partial class SetupConfig
     {
         public const string AppId = "WordDocTranslator";
-        public const string Version = "1.2.0";
         public const string Publisher = "Word/WPS Open Plugins";
         public const string RepoUrl = "https://github.com/borisxxz/word-wps-doc-translator";
 

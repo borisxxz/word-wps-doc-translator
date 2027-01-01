@@ -50,6 +50,8 @@ jobs:
   windows-universal-build:
     name: Windows Universal Build (x64 + x86) & Installer Smoke
     runs-on: windows-latest
+    env:
+      PREVIEW_VERSION: 0.0.0-ci.${{ github.run_number }}.${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -76,22 +78,28 @@ jobs:
       - name: Compile both embedded pane probes without registration or Office
         shell: pwsh
         run: .\tests\embedded-pane-smoke.ps1 -CompileOnly
-      - name: Build standalone GUI Setup.exe
+      - name: Build and inspect the standalone preview installer
         shell: pwsh
-        run: .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
+        run: |
+          .\installers\gui-setup\build-installer.ps1 -Version $env:PREVIEW_VERSION -SkipCoreBuild
+          .\tests\installer-package-smoke.ps1 -Version $env:PREVIEW_VERSION
       - name: Verify silent install & clean uninstall
         shell: pwsh
         run: |
-          $exe = Get-ChildItem "dist\WordDocTranslator-Setup-v*.exe" | Select-Object -First 1
-          if (-not $exe) { throw "Setup.exe not found" }
+          $exe = Get-Item -LiteralPath "dist\WordDocTranslator-Setup-v$env:PREVIEW_VERSION.exe"
           $tmpDir = Join-Path $env:TEMP "ci_dt_install"
-          $p1 = Start-Process -FilePath $exe.FullName -ArgumentList "--silent","--dir=`"$tmpDir`"" -Wait -PassThru
+          $p1 = Start-Process -FilePath $exe.FullName -ArgumentList "--silent","--dir=`"$tmpDir`"" -WindowStyle Hidden -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "Silent install failed: $($p1.ExitCode)" }
+          $app = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\WordDocTranslator'
+          if ((Get-ItemPropertyValue -LiteralPath $app -Name DisplayVersion) -cne $env:PREVIEW_VERSION) {
+            throw "Unexpected installed version"
+          }
           foreach ($f in @("DocTranslatorAddIn.dll","native\x64\doc_translator_core.dll","native\x86\doc_translator_core.dll","Uninstall.exe")) {
             if (-not (Test-Path (Join-Path $tmpDir $f))) { throw "Missing installed file: $f" }
           }
-          $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "--uninstall","--silent","--dir=`"$tmpDir`"" -Wait -PassThru
+          $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "--uninstall","--silent","--dir=`"$tmpDir`"" -WindowStyle Hidden -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "Silent uninstall failed: $($p2.ExitCode)" }
+          if (Test-Path -LiteralPath $app) { throw "Apps entry was not removed on uninstall" }
           if (Test-Path $tmpDir) { throw "Install directory was not removed on uninstall" }
       - name: Upload build artifact (preview)
         uses: actions/upload-artifact@v4

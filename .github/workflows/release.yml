@@ -39,14 +39,18 @@ jobs:
       - name: Build universal x64 + x86 binaries & GUI Setup.exe
         id: build
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          $ver = $tag.TrimStart('v')
+          $tag = $env:RELEASE_TAG
+          if (!$tag.StartsWith('v')) { throw "Expected a release tag starting with v" }
+          $ver = $tag.Substring(1)
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
           .\build.ps1 -RequireX86
           .\tests\native-arch-smoke.ps1 -RequireX86
           .\installers\gui-setup\build-installer.ps1 -Version $ver -SkipCoreBuild
-          $exe = Get-Item "dist\WordDocTranslator-Setup-v$ver.exe"
+          .\tests\installer-package-smoke.ps1 -Version $ver
+          $exe = Get-Item -LiteralPath "dist\WordDocTranslator-Setup-v$ver.exe"
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -106,7 +110,7 @@ jobs:
           export GIT_ASKPASS=/tmp/cnb-askpass.sh
           export GIT_TERMINAL_PROMPT=0
           git push "https://cnb.cool/${CNB_REPO}.git" "HEAD:refs/heads/main"
-          git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}" --force
+          git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}"
 
           # 2. Create or fetch CNB Release via OpenAPI and upload exact GitHub Release assets
           python3 - <<'PY'

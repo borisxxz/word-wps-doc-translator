@@ -12,6 +12,8 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ---
 
+主分支的文档切换保护、导出改进和安装包变更见[待发布版本说明](docs/release-notes.md)。
+
 ## 界面预览 / Screenshots
 
 主分支将翻译、视图切换、导出和还原分区，减少误操作。聚焦顶部标签后，按左右方向键切换，Home / End 跳到首尾。Windows 原生面板在插件加载时读取系统应用主题，WPS JS 面板跟随宿主提供的色彩偏好。
@@ -95,19 +97,23 @@ node dist/wps-js/DocTranslator_1.0.0/proxy.mjs
 ### 前置依赖（Windows）
 - Rust 工具链（`x86_64-pc-windows-msvc` + `i686-pc-windows-msvc`，或 GNU 工具链；构建时自动探测并编译 32/64 位双架构核心）
 - Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
-- Node.js 18+（可选，用于运行 JS 核心与代理测试）
+- Node.js 22 或更新版本（可选，用于运行 JS、代理和 WPS 模拟测试）
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
 # 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -RequireX86
 
 # 2. 验证 64 位与 32 位原生 FFI 加载
-powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
 
-# 3. 打包单文件图形化安装包（输出到 dist\WordDocTranslator-Setup-v1.2.0.exe）
-powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
+# 3. 用独立的本地预览版本打包并核对文件，不运行安装向导
+$version = "0.0.0-local.1"
+.\installers\gui-setup\build-installer.ps1 -Version $version -SkipCoreBuild
+.\tests\installer-package-smoke.ps1 -Version $version
 ```
+
+输出为 `dist\WordDocTranslator-Setup-v0.0.0-local.1.exe`。`-Version` 使用三段数字，可附加 `-rc.1` 等预发布标记。文件名、产品版本、安装向导和 Windows 应用列表保留完整标记。Windows 的数字文件版本采用四段格式，例如 `0.0.0.0`。打包检查还会将内嵌的 COM 插件和两套 Rust 核心与本次构建结果逐个比对。
 
 ### 静默安装 / 卸载参数（适合批量部署）
 ```powershell

@@ -7,6 +7,19 @@ $ErrorActionPreference = "Stop"
 $setupDir = $PSScriptRoot
 $pluginRoot = Split-Path -Parent (Split-Path -Parent $setupDir)
 
+# The package name, wizard, Windows Apps list and file properties must
+# describe the same build. Validate the version before using it in paths or C#.
+if ($Version -cnotmatch '\A(?<core>[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z') {
+    throw "Expected a version like 1.2.0 or 1.2.1-rc.1."
+}
+$parts = $Matches.core.Split('.')
+foreach ($part in $parts) {
+    if ([int]$part -gt 65534 -or ([int]$part).ToString() -cne $part) {
+        throw "Invalid Windows version component: $part"
+    }
+}
+$fileVersion = ($parts -join '.') + ".0"
+
 if (-not $SkipCoreBuild) {
     Write-Host "[Installer 2] Building plugin core first..."
     & (Join-Path $pluginRoot "build.ps1") -SkipRustBuild
@@ -16,7 +29,7 @@ $winComDir = Join-Path $pluginRoot "dist\win-com"
 $dllPath = Join-Path $winComDir "DocTranslatorAddIn.dll"
 $native64 = Join-Path $winComDir "native\x64\doc_translator_core.dll"
 $native32 = Join-Path $winComDir "native\x86\doc_translator_core.dll"
-if (-not (Test-Path $dllPath) -or (-not (Test-Path $native64) -and -not (Test-Path $native32))) {
+if (-not (Test-Path -LiteralPath $dllPath) -or (-not (Test-Path -LiteralPath $native64) -and -not (Test-Path -LiteralPath $native32))) {
     throw "Missing build output in $winComDir. Run build.ps1 first."
 }
 
@@ -93,15 +106,15 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stageDir = Join-Path $tmpDir "payload"
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-    Copy-Item $dllPath $stageDir -Force
-    Copy-Item $icoPath $stageDir -Force
-    if (Test-Path $native64) {
+    Copy-Item -LiteralPath $dllPath -Destination $stageDir
+    Copy-Item -LiteralPath $icoPath -Destination $stageDir
+    if (Test-Path -LiteralPath $native64) {
         New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
-        Copy-Item $native64 (Join-Path $stageDir "native\x64") -Force
+        Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64")
     }
-    if (Test-Path $native32) {
+    if (Test-Path -LiteralPath $native32) {
         New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x86") | Out-Null
-        Copy-Item $native32 (Join-Path $stageDir "native\x86") -Force
+        Copy-Item -LiteralPath $native32 -Destination (Join-Path $stageDir "native\x86")
     }
 
     $zipPath = Join-Path $tmpDir "Payload.zip"
@@ -111,14 +124,34 @@ try {
     $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
     $outExe = Join-Path $pluginRoot "dist\WordDocTranslator-Setup-v$Version.exe"
-    $manifest = Join-Path $setupDir "setup.manifest"
+    $versionSource = Join-Path $tmpDir "SetupVersion.cs"
+    $code = @"
+using System.Reflection;
+[assembly: AssemblyVersion("$fileVersion")]
+[assembly: AssemblyFileVersion("$fileVersion")]
+[assembly: AssemblyInformationalVersion("$Version")]
+namespace PluginSetup
+{
+    internal static partial class SetupConfig
+    {
+        public const string Version = "$Version";
+    }
+}
+"@
+    [IO.File]::WriteAllText($versionSource, $code, [Text.Encoding]::UTF8)
+
+    $manifest = Join-Path $tmpDir "setup.manifest"
+    $xml = [xml](Get-Content -LiteralPath (Join-Path $setupDir "setup.manifest") -Encoding UTF8 -Raw)
+    $xml.assembly.assemblyIdentity.version = $fileVersion
+    $xml.Save($manifest)
     $csFiles = @(
+        $versionSource,
         (Join-Path $setupDir "SetupConfig.cs"),
         (Join-Path $setupDir "SetupWizard.cs")
     )
 
     Write-Host "[Installer 2] Compiling single-file GUI installer: $outExe ..."
-    & $csc /nologo /target:winexe /optimize+ /platform:anycpu /out:$outExe `
+    & $csc /nologo /target:winexe /optimize+ /codepage:65001 /platform:anycpu /out:$outExe `
         /win32icon:$icoPath `
         /win32manifest:$manifest `
         "/resource:$zipPath,Payload.zip" `
@@ -127,8 +160,13 @@ try {
         $csFiles
     if ($LASTEXITCODE -ne 0) { throw "csc.exe failed ($LASTEXITCODE)" }
 
-    $kb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
+    $kb = [Math]::Round((Get-Item -LiteralPath $outExe).Length / 1KB, 1)
     Write-Host "[Installer 2] Built successfully: $outExe ($kb KB)" -ForegroundColor Green
 } finally {
-    Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+    $target = [IO.Path]::GetFullPath($tmpDir)
+    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    if ([IO.Path]::GetDirectoryName($target) -eq $tempRoot -and
+        [IO.Path]::GetFileName($target) -match '^dt_setup_build_[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $target -Recurse -Force
+    }
 }
