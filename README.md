@@ -12,7 +12,11 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ---
 
-**[下载 v1.3.0（Windows x64）](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.3.0)** ｜ [版本说明](docs/release-notes.md)
+**[下载 v1.3.0（Windows x64）](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.3.0)** ｜ [CNB 下载](https://cnb.cool/boris007/word-wps-doc-translator/-/releases/tag/v1.3.0) ｜ [版本说明](docs/release-notes.md)
+
+**遇到问题**　[安装、加载与翻译排查](docs/troubleshooting.md) ｜ [GitHub 问题反馈](https://github.com/borisxxz/word-wps-doc-translator/issues/new?template=bug-report.yml) ｜ [CNB 问题反馈](https://cnb.cool/boris007/word-wps-doc-translator/-/issues)
+
+在任一平台选择「问题反馈」即可。请用虚构文字描述问题，勿上传原文档、完整日志、配置文件或 API 密钥。
 
 本版加强了切换文档时的回写保护，改进了还原、连续撤销和导出副本。Windows 版仅支持 64 位 Word 和 WPS 文字。
 
@@ -42,13 +46,13 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
 
-1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)，下载对应版本的 `WordDocTranslator-Setup-v*.exe`。
-2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
+1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)，下载同一版本的 `WordDocTranslator-Setup-v*.exe` 和 `SHA256SUMS.txt`。v1.3.0 安装包未签名，请先[核对 SHA-256](docs/troubleshooting.md)。
+2. 保存文档并退出 Word 和 WPS。用日常办公的 Windows 账户运行图形化安装向导，在「安装选项」勾选需要的应用。默认按当前用户安装，无需管理员权限。
 3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「文档翻译 / Doc Translator」** 选项卡。
 4. 默认已内置 **微软翻译（免费免 Key）**，打开文档即可直接点击翻译；如需切换其他机翻或大模型，前往 **「引擎配置」** 填写密钥并保存。
 5. 如需卸载：直接在 Windows **「设置 → 应用 → 已安装的应用」** 中点击卸载，或重新运行安装程序选择卸载。
 
-> **WPS 首次提示**：如果 WPS 首次未加载第三方 COM 插件，请在 WPS「文件 → 选项 → 信任中心」勾选 **“启用所有第三方 COM 加载项”** 后重启 WPS。
+> 如果没有看到「文档翻译」、打不开面板或翻译失败，请按[排查指南](docs/troubleshooting.md)检查应用位数、加载项状态和引擎设置。
 
 ### macOS / Linux（WPS 文字 JSAPI 插件）
 
@@ -179,6 +183,8 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 
 ## 常见问题与引擎配置速查 / FAQ & Provider Recipes
 
+可先按[问题现象排查](docs/troubleshooting.md)。若仍未解决，请在 [GitHub](https://github.com/borisxxz/word-wps-doc-translator/issues/new?template=bug-report.yml) 或 [CNB](https://cnb.cool/boris007/word-wps-doc-translator/-/issues) 提供版本、复现步骤和脱敏后的错误提示。
+
 <details>
 <summary><b>1. 双击安装包时 Windows 弹出“Windows 已保护你的电脑（SmartScreen）”怎么办？</b></summary>
 
@@ -216,8 +222,8 @@ Get-FileHash .\WordDocTranslator-Setup-v1.3.0.exe -Algorithm SHA256
 <details>
 <summary><b>4. API 密钥和文档内容安全吗？会经过作者服务器吗？</b></summary>
 
-- **零中转服务器**：插件直接从你的电脑向你选择的翻译/大模型官方 API 发起 HTTPS 请求，不经过任何第三方中转或统计服务。
-- **本机 DPAPI 加密**：在 Windows 上，所有已保存的 API 密钥均使用当前 Windows 用户的 **DPAPI** 加密存储于 `%APPDATA%\WordDocTranslator`，即使文件被复制到其他电脑或其他账户下也无法解密。
+- 在线翻译会将待翻译内容发送到所选引擎的服务地址。使用自定义地址或代理时，请核对实际接收方。插件无需经过作者的服务器。「测试连接」也会向所选服务发送示例短句。
+- Windows 插件通过当前用户的 **DPAPI** 加密保存配置，存放在 `%APPDATA%\WordDocTranslator`。请勿分享这个目录、完整日志或含密钥的截图。
 </details>
 
 <details>
@@ -230,12 +236,9 @@ Get-FileHash .\WordDocTranslator-Setup-v1.3.0.exe -Algorithm SHA256
 </details>
 
 <details>
-<summary><b>6. 维护者说明：如何开启 GitHub 打标签后自动镜像发版到 CNB？</b></summary>
+<summary><b>6. 维护者如何同步 GitHub 和 CNB 正式版？</b></summary>
 
-仓库 `.github/workflows/release.yml` 已内置 `mirror-to-cnb` 作业：
-1. 在 CNB「个人设置 → 访问令牌」创建一个**最小权限令牌**（建议仅授权本仓库，勾选 `repo-code:rw` 与 `repo-release:rw`）。
-2. 在 GitHub 本仓库「Settings → Secrets and variables → Actions → Repository secrets」中新增名为 **`CNB_TOKEN`** 的密钥。
-3. 此后推送 `v*` 标签时，GitHub Actions 会自动构建 Windows x64 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release。未配置 `CNB_TOKEN` 时会跳过镜像，不影响 GitHub 发版。
+将同一个正式标签推到两端后，GitHub 构建 x64 安装包，CNB 的标签构建用临时令牌同步并核对公开附件。此方式无需在 GitHub 保存 CNB 密钥。若只向 GitHub 推送，可以另配仓库级密钥让它代推标签。详见[发布、只读核对与失败恢复](docs/release-mirror.md)。
 </details>
 
 ---

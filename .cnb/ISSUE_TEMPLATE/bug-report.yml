@@ -1,0 +1,62 @@
+name: 问题反馈
+description: 报告安装、加载、翻译、撤销或导出时遇到的问题
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容公开可见。请用虚构文字描述问题，勿上传原文档、完整日志、配置文件、API 密钥或带令牌的地址。
+        如果已经出现错写或内容丢失，请先中止翻译并保留原件，无需在原件上重复操作。
+  - type: dropdown
+    attributes:
+      label: 问题发生在哪一步
+      options:
+        - 下载、安装或升级
+        - 找不到「文档翻译」或面板打不开
+        - 引擎配置、连接或翻译请求
+        - 扫描、定位或写入译文
+        - 还原、撤销、切换视图或导出
+        - 其他
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: 插件版本和安装方式
+      description: 可从安装包文件名或已安装的应用中查看。无法确认时填「未知」。
+      placeholder: 例如 v1.3.0，Windows 安装包，从旧版升级
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: 系统、Word 或 WPS 的版本及位数
+      description: 请分别写出系统和应用的位数。Windows 版仅支持 64 位系统与 64 位应用。
+      placeholder: 例如 Windows 11 64 位，WPS 文字 12.1.0.29670 64 位
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 出现问题前做了什么
+      description: 按顺序写出操作。涉及翻译时可附引擎类型、语言方向、文档格式及是否开启修订。
+      placeholder: |
+        1. 在新建的 DOCX 表格中输入两句示例文字
+        2. 选中一个单元格，点击「翻译选中区域」
+        3. 等待时切换到另一份文档
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 预期结果
+      placeholder: 希望看到什么，哪些内容应该保持不变
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 实际结果和错误提示
+      description: 可附脱敏后的错误码，说明出现频率、是否修改了文档、能否撤销。请遮住截图中的正文、文件名和账号。
+      placeholder: 例如面板提示连接失败，出现 HTTP 429，文档未修改
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: 已尝试的排查步骤
+      description: 可选。只写尝试过的操作与结果，无需为提交反馈额外测试。

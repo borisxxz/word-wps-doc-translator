@@ -10,6 +10,11 @@ main:
       stages:
         - name: JS 引擎与本地代理单元测试
           script: node --test tests/translator-engine.test.js tests/proxy.test.mjs
+    - docker:
+        image: python:3.13-slim
+      stages:
+        - name: 离线检查发布同步
+          script: python3 -B tests/test_mirror_release.py -v
   pull_request:
     - docker:
         image: rust:latest
@@ -21,6 +26,11 @@ main:
       stages:
         - name: JS 引擎与本地代理单元测试
           script: node --test tests/translator-engine.test.js tests/proxy.test.mjs
+    - docker:
+        image: python:3.13-slim
+      stages:
+        - name: 离线检查发布同步
+          script: python3 -B tests/test_mirror_release.py -v
     - stages:
         - name: CNB 内置 AI 代码评审
           image: cnbcool/code-review:latest
@@ -28,3 +38,11 @@ main:
             comment: true
             max_comments: 10
             fail_on_critical: false
+
+"v*":
+  tag_push:
+    - docker:
+        image: python:3.13-slim
+      stages:
+        - name: 核对 GitHub 正式版并同步至 CNB
+          script: python3 -B scripts/mirror_release.py publish --wait 900

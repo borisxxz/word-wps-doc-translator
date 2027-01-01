@@ -7,21 +7,81 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.3.0)"
+        description: "Existing stable Git tag (vX.Y.Z). Published files are reused."
         required: true
+        type: string
+      verify_only:
+        description: "只读核对已发布的版本，不创建版本或推送 Git 引用"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    name: Build Windows x64 Setup.exe & Publish GitHub Release
-    runs-on: windows-latest
+  prepare:
+    name: Verify tag and check for a published release
+    runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.build.outputs.tag }}
-      ver: ${{ steps.build.outputs.ver }}
+      tag: ${{ steps.check.outputs.tag }}
+      commit: ${{ steps.check.outputs.commit }}
+      published: ${{ steps.check.outputs.published }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the existing tag, including on manual retries
+        id: check
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Use a stable vX.Y.Z tag."
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag changed after this push."
+            exit 1
+          fi
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | if .draft or .prerelease then \"blocked\" else \"published\" end")
+          case "$state" in
+            "") published=false ;;
+            published) published=true ;;
+            *) echo "::error::Existing draft, prerelease or ambiguous release. Review it first."; exit 1 ;;
+          esac
+          if [[ "$VERIFY_ONLY" == true && "$published" != true ]]; then
+            echo "::error::Read-only verification requires a published GitHub release."
+            exit 1
+          fi
+          printf 'tag=%s\ncommit=%s\npublished=%s\n' "$TAG" "$commit" "$published" >> "$GITHUB_OUTPUT"
+          echo "Verified $TAG at $commit (published=$published)" >> "$GITHUB_STEP_SUMMARY"
+
+  build-and-release:
+    name: Build Windows x64 Setup.exe & Publish GitHub Release
+    needs: prepare
+    if: needs.prepare.outputs.published == 'false' && !inputs.verify_only
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -37,158 +97,82 @@ jobs:
       - name: Run JS core & local proxy tests
         run: node --test tests/translator-engine.test.js tests/proxy.test.mjs
       - name: Build x64 binaries & GUI Setup.exe
-        id: build
         shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = $env:RELEASE_TAG
-          if (!$tag.StartsWith('v')) { throw "Expected a release tag starting with v" }
-          $ver = $tag.Substring(1)
+          $ver = $env:RELEASE_TAG.Substring(1)
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
           .\build.ps1
           .\tests\native-arch-smoke.ps1
           .\installers\gui-setup\build-installer.ps1 -Version $ver -SkipCoreBuild
           .\tests\installer-package-smoke.ps1 -Version $ver
-          $exe = Get-Item -LiteralPath "dist\WordDocTranslator-Setup-v$ver.exe"
+          $exe = Get-Item -LiteralPath "dist\WordDocTranslator-Setup-$env:RELEASE_TAG.exe"
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($exe.Name)" | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-      - name: Stage release artifacts for cross-platform mirroring
+          [IO.File]::WriteAllText((Join-Path $exe.DirectoryName 'SHA256SUMS.txt'), "$hash  $($exe.Name)`n", [Text.Encoding]::ASCII)
+      - name: Archive the two release files
         uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: |
-            dist/WordDocTranslator-Setup-v*.exe
+            dist/WordDocTranslator-Setup-${{ needs.prepare.outputs.tag }}.exe
             dist/SHA256SUMS.txt
           retention-days: 1
           if-no-files-found: error
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.build.outputs.tag }}
-          name: "${{ steps.build.outputs.tag }} - Doc Translator for Word & WPS (Windows x64)"
-          body: |
-            仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。
+      - name: Publish GitHub Release without replacing existing assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          tag="$RELEASE_TAG"
+          current=$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)
+          [[ "$current" == "$(git rev-parse HEAD)" ]]
+          cat > release-notes.txt <<EOF
+          仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。
 
-            下载 `WordDocTranslator-Setup-${{ steps.build.outputs.tag }}.exe` 和 `SHA256SUMS.txt`，安装前请核对 SHA-256。
+          下载 \`WordDocTranslator-Setup-$tag.exe\` 和 \`SHA256SUMS.txt\`，安装前请核对 SHA-256。
 
-            [查看本版更新说明与注意事项](${{ github.server_url }}/${{ github.repository }}/blob/${{ steps.build.outputs.tag }}/docs/release-notes.md)
+          [版本说明]($GITHUB_SERVER_URL/$repo/blob/$tag/docs/release-notes.md) ｜ [排查指南]($GITHUB_SERVER_URL/$repo/blob/main/docs/troubleshooting.md) ｜ [反馈问题]($GITHUB_SERVER_URL/$repo/issues/new?template=bug-report.yml)
 
-            Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
-          generate_release_notes: true
-          files: |
-            dist/WordDocTranslator-Setup-v*.exe
-            dist/SHA256SUMS.txt
+          Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
+          EOF
+          gh release create "$tag" "dist/WordDocTranslator-Setup-$tag.exe" dist/SHA256SUMS.txt \
+            --repo "$repo" --verify-tag --notes-file release-notes.txt --generate-notes \
+            --title "$tag - Doc Translator for Word & WPS (Windows x64)"
 
   mirror-to-cnb:
-    name: Mirror Code, Tag & Release Assets to CNB
-    needs: build-and-release
+    name: Sync CNB refs and verify both public downloads
+    needs: [prepare, build-and-release]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (needs.build-and-release.result == 'success' || needs.prepare.outputs.published == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+      CNB_REPO: ${{ vars.CNB_REPO || 'boris007/word-wps-doc-translator' }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          name: release-assets
-          path: release-assets
-      - name: Sync git refs and publish CNB Release
+          persist-credentials: false
+      - name: Check matching tag or push it with the optional CNB secret
         env:
-          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-          CNB_REPO: ${{ vars.CNB_REPO || 'boris007/word-wps-doc-translator' }}
-          RELEASE_TAG: ${{ needs.build-and-release.outputs.tag }}
-          RELEASE_VER: ${{ needs.build-and-release.outputs.ver }}
+          CNB_TOKEN: ${{ !inputs.verify_only && secrets.CNB_TOKEN || '' }}
+        run: bash scripts/sync_cnb_refs.sh
+      - name: Wait for the CNB tag build and compare both public files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ -z "${CNB_TOKEN:-}" ]; then
-            echo "::notice::CNB_TOKEN secret is not configured; skipping automatic CNB mirror."
-            exit 0
-          fi
-
-          # 1. Mirror branch & release tag to CNB using HTTP askpass (never leaks token in URL/logs)
-          cat <<'EOF' > /tmp/cnb-askpass.sh
-          #!/bin/sh
-          case "$1" in
-            *Username*) echo "cnb" ;;
-            *Password*) echo "$CNB_TOKEN" ;;
-          esac
-          EOF
-          chmod +x /tmp/cnb-askpass.sh
-          export GIT_ASKPASS=/tmp/cnb-askpass.sh
-          export GIT_TERMINAL_PROMPT=0
-          git push "https://cnb.cool/${CNB_REPO}.git" "HEAD:refs/heads/main"
-          git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}"
-
-          # 2. Create or fetch CNB Release via OpenAPI and upload exact GitHub Release assets
-          python3 - <<'PY'
-          import json, os, urllib.parse, urllib.request, urllib.error
-
-          token = os.environ["CNB_TOKEN"]
-          repo = os.environ["CNB_REPO"]
-          tag = os.environ["RELEASE_TAG"]
-          title = f"{tag} - Doc Translator for Word & WPS (Windows x64)"
-          body = (
-              f"## Doc Translator for Word & WPS {tag}（Windows x64）\n\n"
-              "仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。\n\n"
-              f"下载 `WordDocTranslator-Setup-{tag}.exe` 和 `SHA256SUMS.txt`，安装前请核对 SHA-256。\n\n"
-              f"[查看本版更新说明与注意事项](https://cnb.cool/{repo}/-/blob/{tag}/docs/release-notes.md)\n"
-          )
-          api = "https://api.cnb.cool"
-          headers = {
-              "Authorization": f"Bearer {token}",
-              "Accept": "application/vnd.cnb.api+json",
-              "Content-Type": "application/json",
-          }
-
-          def req(method, url, data=None, hdrs=None):
-              r = urllib.request.Request(url, data=data, headers=hdrs or headers, method=method)
-              with urllib.request.urlopen(r, timeout=120) as resp:
-                  raw = resp.read()
-                  return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
-
-          try:
-              _, rel = req("GET", f"{api}/{repo}/-/releases/tags/{urllib.parse.quote(tag)}")
-          except urllib.error.HTTPError as e:
-              if e.code != 404:
-                  raise
-              payload = json.dumps({
-                  "tag_name": tag,
-                  "target_commitish": "main",
-                  "name": title,
-                  "body": body,
-                  "make_latest": "true",
-              }).encode("utf-8")
-              _, rel = req("POST", f"{api}/{repo}/-/releases", data=payload)
-
-          rel_id = str(rel["id"])
-          print(f"CNB Release ready: id={rel_id}")
-
-          for fname in sorted(os.listdir("release-assets")):
-              fpath = os.path.join("release-assets", fname)
-              size = os.path.getsize(fpath)
-              up_payload = json.dumps({"asset_name": fname, "size": size, "overwrite": True}).encode("utf-8")
-              _, up = req("POST", f"{api}/{repo}/-/releases/{rel_id}/asset-upload-url", data=up_payload)
-              with open(fpath, "rb") as f:
-                  blob = f.read()
-              put_req = urllib.request.Request(
-                  up["upload_url"],
-                  data=blob,
-                  headers={"Content-Type": "application/octet-stream", "Content-Length": str(size)},
-                  method="PUT",
-              )
-              with urllib.request.urlopen(put_req, timeout=180) as pr:
-                  print(f"Uploaded {fname} ({size} bytes): HTTP {pr.status}")
-
-              verify_url = up["verify_url"]
-              if verify_url.startswith("/"):
-                  verify_url = api + verify_url
-              sep = "&" if "?" in verify_url else "?"
-              if "ttl=" not in verify_url:
-                  verify_url = f"{verify_url}{sep}ttl=0"
-              req("POST", verify_url, data=b"")
-              print(f"Confirmed CNB asset: {fname}")
-
-          print(f"CNB mirror complete: https://cnb.cool/{repo}/-/releases/tag/{tag}")
-          PY
+          python3 -B scripts/mirror_release.py verify --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" --source "$GITHUB_REPOSITORY" --repo "$CNB_REPO" --wait 900 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Verified [CNB release](https://cnb.cool/$CNB_REPO/-/releases/tag/$RELEASE_TAG)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain how to resume the mirror
+        if: failure()
+        run: |
+          echo "GitHub release is unchanged. Check the CNB tag and its build, then retry the mirror." >> "$GITHUB_STEP_SUMMARY"
+          echo "[Recovery guide]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/release-mirror.md)" >> "$GITHUB_STEP_SUMMARY"
