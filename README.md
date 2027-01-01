@@ -43,13 +43,17 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 > **WPS 首次提示**：如果 WPS 首次未加载第三方 COM 插件，请在 WPS「文件 → 选项 → 信任中心」勾选 **“启用所有第三方 COM 加载项”** 后重启 WPS。
 
-### macOS / Linux（WPS 文字 JSAPI 离线版）
+### macOS / Linux（WPS 文字 JSAPI 插件）
+
+使用支持 JS 加载项的 WPS 文字、Bash 和 Python 3.9 或更新版本。退出 WPS，在源码根目录或解压后的 `WordDocTranslator-WPS-JS-v*.zip` 目录运行以下命令，重启 WPS 生效。无需在本机构建 Windows 插件。
+
 ```bash
-chmod +x installers/install-wps-js.sh installers/uninstall-wps-js.sh
-./installers/install-wps-js.sh
-# 若调用不支持浏览器 CORS 的接口（百度/腾讯/有道/DeepL/Claude 等），启动本地零依赖代理：
-node dist/wps-js/DocTranslator_1.0.0/proxy.mjs
+bash installers/install-wps-js.sh
 ```
+
+若调用不支持浏览器 CORS 的接口，可按脚本结尾给出的命令启动本地代理。卸载时退出 WPS，在同一目录运行 `bash installers/uninstall-wps-js.sh`。
+
+要将插件带到另一台电脑，在源码根目录执行 `python3 installers/wps_js.py --bundle WordDocTranslator-WPS-JS.zip`。请指定未占用的文件名。若已执行 `build.ps1`，可加 `--check-build` 核对两种构建的插件内容。详见[安装包说明](docs/wps-js-package.md)。用于验收的 `DtJsapiSmoke.zip` 只含测试工具和合成样本生成器。
 
 若启动代理时设置了环境变量 `PROXY_TOKEN`，请在「引擎配置」中填写本地代理地址和相同的令牌。面板仅将该令牌放在代理请求的 `X-Proxy-Token` 头中，带令牌的代理请求遇到重定向会停止。直连翻译服务时不会附加该令牌。
 

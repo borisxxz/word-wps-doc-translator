@@ -30,6 +30,8 @@ jobs:
         run: node --test tests/translator-engine.test.js tests/proxy.test.mjs
       - name: Verify offline WPS kit and generated JSAPI add-in
         run: python3 tests/test_wps_jsapi_kit.py
+      - name: Verify the production WPS ZIP in a temporary profile
+        run: python3 -B tests/test_wps_package.py -v
 
   macos-offline:
     name: macOS JS and portable WPS kit (simulated host)
@@ -46,6 +48,8 @@ jobs:
         run: node --test tests/translator-engine.test.js tests/proxy.test.mjs
       - name: Test the portable kit in a temporary home without WPS
         run: python3 tests/test_wps_jsapi_kit.py -v
+      - name: Install and remove the production WPS ZIP in a temporary home
+        run: python3 -B tests/test_wps_package.py -v
 
   windows-universal-build:
     name: Windows Universal Build (x64 + x86) & Installer Smoke
@@ -69,6 +73,9 @@ jobs:
       - name: Verify portable Windows test kit without starting Office
         shell: pwsh
         run: .\tests\windows-com-kit-smoke.ps1
+      - name: Check the production WPS ZIP against the Windows build
+        shell: pwsh
+        run: python -B installers/wps_js.py --bundle "dist\WordDocTranslator-WPS-JS-v$env:PREVIEW_VERSION.zip" --check-build
       - name: Verify the kit under 32-bit Windows PowerShell without Office
         shell: pwsh
         run: |
@@ -106,4 +113,10 @@ jobs:
         with:
           name: WordDocTranslator-Setup-Windows-Universal
           path: dist/WordDocTranslator-Setup-v*.exe
+          retention-days: 7
+      - name: Upload WPS JS package (preview)
+        uses: actions/upload-artifact@v4
+        with:
+          name: WordDocTranslator-WPS-JS
+          path: dist/WordDocTranslator-WPS-JS-v*.zip
           retention-days: 7

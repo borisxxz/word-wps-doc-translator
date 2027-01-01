@@ -94,6 +94,10 @@ Windows WPS 默认直接调用按钮绑定的 `OnTogglePane`，输出 `WPS ribbo
 
 手动复核时，请先把插入位置设为原段落正下方，避免上次保存的「直接替换原文」设置提前触发确认。翻译时先按 Tab 移开焦点，再按 Esc。确认没有抢回焦点后，另外对失败段选择「直接替换原文」并取消重试。Windows 的还原和替换确认应默认选中取消。
 
+## macOS 和 Linux 的 WPS 插件包
+
+`python3 -B tests/test_wps_package.py -v` 会检查实际插件 ZIP、资源引用、重复打包和配置保护。Linux 与 macOS 还会从压缩包解压，在临时 `HOME` 运行安装与卸载脚本。测试不启动 WPS，不改当前用户的插件目录。请在源码目录运行，详见[插件包说明](wps-js-package.md)。
+
 ## WPS JSAPI 文档身份
 
 请在独立的 macOS 或 Linux 测试账户中使用合成文档。完整步骤、两轮结果和记录表见[离线验收包说明](wps-jsapi-smoke.md)。

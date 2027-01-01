@@ -25,5 +25,6 @@
 ### 安装与验证
 
 - Windows 安装向导、应用列表和文件属性使用同一构建版本。主分支 CI 的预览安装包带有 `-ci.` 标记。正式版和候选版从各自的构建参数取得版本。
+- macOS 和 Linux 可直接从源码安装，也可生成[独立的 WPS 网页插件 ZIP](wps-js-package.md)。脚本按插件名称、版本和类型更新登记，保留其他插件及额外文件。配置异常时会停止，避免重建已有的 `publish.xml`。
 - [Windows 验收包](windows-com-smoke.md) 可在独立账户中用合成 DOCX 检查视图、撤销和导出后重开。[WPS JSAPI 验收包](wps-jsapi-smoke.md) 可在 macOS、Linux 的独立账户检查切换文档与迟到写入。
 - 自动化回归覆盖 Windows 双架构和 macOS、Linux 上的模拟 JSAPI 宿主。32 位 Office 与 macOS WPS 文字仍需分别在实际安装的环境验收。详见[宿主测试](host-tests.md)。
