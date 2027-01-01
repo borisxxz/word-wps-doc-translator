@@ -474,7 +474,10 @@
     for (var i = 0; i < plan.length; i++) {
       var item = plan[i];
       try {
-        if (!doc.Bookmarks.Exists(item.name)) continue;
+        if (!doc.Bookmarks.Exists(item.name)) {
+          if (verify) throw sourceChanged();
+          continue;
+        }
         var bm = doc.Bookmarks.Item(item.name);
         var rng = bm.Range.Duplicate;
         // Restore probes paragraph marks before opening the undo group.
@@ -854,12 +857,13 @@
         try { prevShow = !!doc.Bookmarks.ShowHidden; doc.Bookmarks.ShowHidden = true; } catch (e) { }
         try {
           checkRestore();
+          // Leave the current view intact if the deletion is refused.
+          var removed = executeDeletePlan(doc, plan, checkRestore);
           getBookmarks(doc, ORIG_PREFIX).forEach(function (b) {
             var font = b.Range.Font;
             checkRestore();
             font.Hidden = 0;
           });
-          var removed = executeDeletePlan(doc, plan, checkRestore);
           getBookmarks(doc, ORIG_PREFIX).map(function (b) { return String(b.Name); }).forEach(function (n) {
             if (!doc.Bookmarks.Exists(n)) return;
             var bm = doc.Bookmarks.Item(n);

@@ -23,9 +23,9 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$BinDir) { $BinDir = Join-Path $root "dist\win-com" }
 $BinDir = (Resolve-Path -LiteralPath $BinDir).ProviderPath
 $sourceNames = @("win-com/OfficeComInterop.cs", "win-com/RibbonIcons.cs", "win-com/RustCoreBridge.cs",
-    "win-com/TranslatorPaneControl.cs", "win-com/WordTranslateAdapter.cs",
+    "win-com/Connect.cs", "win-com/TranslatorPaneControl.cs", "win-com/WordTranslateAdapter.cs",
     "tests/OfflineServices.cs", "tests/OfflineDesktop.cs", "tests/OfflineBatchSmoke.cs",
-    "tests/OfflineTableHost.cs", "tests/OfflineComSmoke.cs")
+    "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "tests/OfflineComSmoke.cs")
 
 function Get-SmokePlatform([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))

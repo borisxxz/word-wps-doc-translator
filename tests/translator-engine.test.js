@@ -1162,7 +1162,7 @@ describe('Batch cancellation', () => {
     assert.ok(a.TrackRevisions && b.TrackRevisions && app.ScreenUpdating);
   });
 
-  for (const change of ['switch', 'read-only', 'edited', 'moved', 'none']) {
+  for (const change of ['switch', 'read-only', 'edited', 'moved', 'story', 'missing', 'none']) {
     it('checks the live WPS bookmark just before clearing its translation: ' + change, async () => {
       const p = panel();
       await tick();
@@ -1180,12 +1180,18 @@ describe('Batch cancellation', () => {
         Name: '_DT_TR_test', Range: range,
         Delete() { events.push('delete'); }
       };
-      a.Bookmarks = { Count: 1, ShowHidden: false, Item: () => bookmark, Exists: name => name === bookmark.Name };
+      const original = { Name: '_DT_ORIG_test', Range: { Start: 0, Font: { Hidden: 1 } }, Delete() { events.push('clear original'); } };
+      a.Bookmarks = {
+        Count: 2, ShowHidden: false,
+        Item: key => key === 1 || key === bookmark.Name ? bookmark : original,
+        Exists: name => (name === bookmark.Name && change !== 'missing') || name === original.Name
+      };
       const app = {
         ActiveDocument: a, ScreenUpdating: true,
         UndoRecord: {
           StartCustomRecord() {
             if (change === 'moved') range.Start++;
+            if (change === 'story') range.StoryType = 7;
             if (change === 'edited') range.Text = 'Altered';
             events.push('start');
           },
@@ -1196,11 +1202,13 @@ describe('Batch cancellation', () => {
       const restore = bridge.call('doc.restoreOriginal', {});
       if (change === 'none') {
         assert.equal((await restore).removed, 1);
-        assert.deepEqual(events, ['start', 'write A', 'delete', 'end']);
+        assert.deepEqual(events, ['start', 'write A', 'delete', 'clear original', 'end']);
+        assert.equal(original.Range.Font.Hidden, 0);
         assert.equal(a.contents(), '\r\x07');
       } else {
         await assert.rejects(restore, /Active document changed|Read-Only|Source changed/);
         assert.deepEqual(events, change === 'edited' ? ['write A', 'start', 'end'] : ['start', 'end']);
+        assert.equal(original.Range.Font.Hidden, 1);
         assert.equal(a.contents(), (change === 'edited' ? 'Altered' : 'Right A') + '\r\x07');
       }
       assert.equal(b.contents(), 'Right B\r\x07');

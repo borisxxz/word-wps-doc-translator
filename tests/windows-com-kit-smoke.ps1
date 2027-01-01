@@ -21,7 +21,7 @@ try {
     # Check every path and byte before executing anything from the kit.
     $expected = @("LICENSE", "README.md", "tests/offline-com-smoke.ps1",
         "tests/OfflineServices.cs", "tests/OfflineDesktop.cs", "tests/OfflineComSmoke.cs", "tests/OfflineBatchSmoke.cs",
-        "tests/OfflineTableHost.cs",
+        "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "win-com/Connect.cs",
         "win-com/WordTranslateAdapter.cs", "win-com/TranslatorPaneControl.cs", "win-com/OfficeComInterop.cs",
         "win-com/RustCoreBridge.cs", "win-com/RibbonIcons.cs",
         "dist/win-com/native/x64/doc_translator_core.dll", "dist/win-com/native/x86/doc_translator_core.dll")

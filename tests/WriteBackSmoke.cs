@@ -13,10 +13,12 @@ public sealed class WriteBackSmoke
     public int CellStep;
     private int _writes;
     public WriteBackSmoke UndoRecord { get { return this; } }
+    public WriteBackSmoke Bookmarks { get { return this; } }
+    public bool ShowHidden;
     private int _started, _ended;
-    public void StartCustomRecord(string label) { _started++; }
+    public void StartCustomRecord(string label) { _started++; if (_onStart != null) _onStart(); }
     public void EndCustomRecord() { _ended++; }
-    private Action _onScan, _onSetRange;
+    private Action _onScan, _onSetRange, _onStart;
     public string Text
     {
         get { return CellStep == 0 ? _text : _text.Substring(0, End); }
@@ -29,6 +31,7 @@ public sealed class WriteBackSmoke
     }
     public bool Final, ReadOnly, TrackRevisions, ScreenUpdating = true;
     public bool Selected;
+    public void Collapse(int direction) { Start = End; }
     public void Select() { Selected = true; }
     public WriteBackSmoke Item(int index)
     {
@@ -60,6 +63,7 @@ public sealed class WriteBackSmoke
 
     public static void Run()
     {
+        CheckDocumentActions();
         var host = new WriteBackSmoke();
         host.ActiveDocument = host.Documents = host.Selection = host.Paragraphs = host.Range = host.Duplicate = host;
         using (var adapter = new WordTranslateAdapter(host))
@@ -142,5 +146,28 @@ public sealed class WriteBackSmoke
             if (host._started != host._ended) throw new Exception("Unbalanced undo records");
         }
         Console.WriteLine("[PASS] Simulated Word write-back protection");
+    }
+
+    private static void CheckDocumentActions()
+    {
+        foreach (string method in new[] { "doc.restoreOriginal", "doc.insertAtCursor", "doc.replaceSelection" })
+        {
+            var host = new WriteBackSmoke { TrackRevisions = true };
+            var other = new WriteBackSmoke { TrackRevisions = true };
+            host.Documents = host.ActiveDocument = host.Selection = host.Range = host.Duplicate = host;
+            other.Range = other.Duplicate = other;
+            host._onStart = () => { host.ActiveDocument = host.Selection = other; };
+            using (var adapter = new WordTranslateAdapter(host))
+            {
+                bool refused = false;
+                try { adapter.HandleSyncRpc(method, new Payload { { "text", "Late" } }); }
+                catch (InvalidOperationException ex) { refused = ex.Message.Contains("Active document changed"); }
+                if (!refused || host._writes != 0 || other._writes != 0 || host.Selected || other.Selected ||
+                    !host.TrackRevisions || !other.TrackRevisions || !host.ScreenUpdating || host.ShowHidden ||
+                    host._started != 1 || host._ended != 1)
+                    throw new Exception("Unsafe document switch during " + method);
+            }
+        }
+        Console.WriteLine("[PASS] Production DLL refuses switched restore, insert and replace actions");
     }
 }

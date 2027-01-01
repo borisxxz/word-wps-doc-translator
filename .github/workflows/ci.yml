@@ -51,6 +51,9 @@ jobs:
       - name: Verify portable Windows test kit without starting Office
         shell: pwsh
         run: .\tests\windows-com-kit-smoke.ps1
+      - name: Compile both embedded pane probes without registration or Office
+        shell: pwsh
+        run: .\tests\embedded-pane-smoke.ps1 -CompileOnly
       - name: Build standalone GUI Setup.exe
         shell: pwsh
         run: .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild

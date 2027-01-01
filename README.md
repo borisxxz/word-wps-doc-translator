@@ -126,6 +126,7 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 - 在窗格中点击「中止翻译」或按 Esc 可停止当前批次。Windows COM 功能区的「中止全部翻译」作用于当前应用内所有文档窗格的批量任务。已经写入的段落需要单独撤销。
 - 从 Windows 功能区打开「翻译面板」后，焦点落在界面语言按钮上，可用 Tab 和 Shift+Tab 在窗格内前进、后退。再次点击「翻译面板」隐藏窗格后，可继续用键盘编辑原选区。重新打开时从界面语言按钮开始。
 - 从翻译按钮启动时，焦点转到「中止翻译」。结束时如果焦点还在那里，就回到发起按钮。Windows 的替换和还原确认默认取消，可按 Esc 退出。
+- Windows 功能区和窗格在显示还原确认框前记住原文档。确认时切换或重开文档会停止还原。划词助手以点击插入或替换时的活动文档为准，写入前会再次核对。
 - 等待划词翻译时清空或修改原文，旧译文不会重新填入或自动复制。用划词助手替换选区时，请只选一个单元格内的文字。无法确认段落或单元格边界时，插件停止该次写入。
 - WPS JS 面板先读取设置，再处理功能区命令。两处存储的同一命令只执行一次，超过 30 秒的命令会被丢弃。面板启动时若宿主未提供文档标识，或活动文档已切换，请选中目标文档后在面板重新操作。功能区「文档还原」也会通过面板确认。
 - WPS JS 面板在点击翻译、还原或划词助手的读写按钮时记住原文档。确认期间切换或重开文档会停止操作。准备好写入范围后再次检查编辑保护。断点续翻连续跳过大量段落时仍可中止。
@@ -142,7 +143,7 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 .\tests\native-arch-smoke.ps1 -RequireX86
 ```
 
-**Windows 离线验收包**可带到另一台电脑。双架构构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
+**Windows 离线验收包**可带到另一台电脑。双架构构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测还原确认、划词读写、书签撤销和 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
 
 **Windows 实机验收**请使用断网的临时测试账户。以下命令会在私有桌面启动新建的隐藏实例，核对宿主位数和窗口归属，使用两份同名的合成文档检查切换、中止、手动重试、多窗格撤销和修订。测试无需注册插件，配置、日志和翻译服务均在内存中模拟。
 
@@ -151,7 +152,7 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 .\tests\offline-com-smoke.ps1 -HostApp WPS
 ```
 
-**嵌入窗格与 JSAPI 实测**请使用可丢弃的测试环境。Windows 64 位下运行 `.\tests\embedded-pane-smoke.ps1 -HostApp Both` 会临时注册独立测试插件，在私有桌面核对打开、隐藏、重开、键盘导航、中止、定位与取消重试。Word 使用功能区按钮，WPS 默认调用按钮回调。64 位 WPS 12.1.0.29670 可追加 `-ClickWpsRibbon`，向实际功能区发送鼠标消息并验证三次按钮回调。详见[宿主验收步骤](docs/host-tests.md)。
+**Windows 嵌入窗格**可先在 64 位 PowerShell 运行 `.\tests\embedded-pane-smoke.ps1 -CompileOnly`，只编译两种探针和驱动，不注册插件或启动 Office。实测请使用可丢弃的测试环境。运行 `.\tests\embedded-pane-smoke.ps1 -HostApp Both` 会临时注册独立测试插件，在私有桌面核对打开、隐藏、重开、键盘导航、中止、定位与取消重试。Word 使用功能区按钮，WPS 默认调用按钮回调。64 位 WPS 12.1.0.29670 可追加 `-ClickWpsRibbon`，向实际功能区发送鼠标消息并验证三次按钮回调。详见[宿主验收步骤](docs/host-tests.md)。
 
 **macOS 和 Linux 离线验收**可在开发机执行 `python3 tests/prepare-wps-jsapi-smoke.py --bundle DtJsapiSmoke.zip`。有 Node.js 22 或更新版本时，可先用 `python3 DtJsapiSmoke.zip --self-test` 在模拟宿主中验证生成的插件。实机验收只需 Python 3 和 WPS 文字，按[验收包说明](docs/wps-jsapi-smoke.md)分别检查原生与屏蔽 `DocID` 两种模式下的并发请求、切换文档、迟到写入和重开保护。仓库回归使用 `python3 tests/test_wps_jsapi_kit.py`。
 

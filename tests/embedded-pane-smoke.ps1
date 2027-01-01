@@ -1,18 +1,24 @@
+[CmdletBinding(DefaultParameterSetName = "Host")]
 param(
+    [Parameter(ParameterSetName = "Host")]
     [ValidateSet("Word", "WPS", "Both")]
     [string]$HostApp = "Both",
-    [switch]$ClickWpsRibbon
+    [Parameter(ParameterSetName = "Host")]
+    [switch]$ClickWpsRibbon,
+    [Parameter(Mandatory, ParameterSetName = "CompileOnly")]
+    [switch]$CompileOnly
 )
 
 # Explicit, interactive-session integration test for 64-bit Windows hosts.
 # Register only a new test identity. Never replace the installed add-in, load
 # the user's settings, auto-load the test in other hosts, or switch desktops.
 $ErrorActionPreference = "Stop"
+$buildOnly = $PSCmdlet.ParameterSetName -eq "CompileOnly"
 if (-not [Environment]::Is64BitProcess) { throw "Use a 64-bit PowerShell process." }
 if ($ClickWpsRibbon -and $HostApp -eq "Word") { throw "-ClickWpsRibbon requires -HostApp WPS or Both." }
 $root = Split-Path -Parent $PSScriptRoot
 $native = Join-Path $root 'dist\win-com\native\x64\doc_translator_core.dll'
-if (-not (Test-Path -LiteralPath $native)) { throw "Run build.ps1 first." }
+if (!$buildOnly -and !(Test-Path -LiteralPath $native)) { throw "Run build.ps1 first." }
 $token = [Guid]::NewGuid().ToString("N")
 $name = "DtPaneTest" + $token.Substring(0, 16)
 $connectGuid = [Guid]::NewGuid().ToString("D")
@@ -21,14 +27,16 @@ $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $work = Join-Path $tempRoot "dt_embedded_$token"
 $dll = Join-Path $work "$name.dll"
 $exe = Join-Path $work "EmbeddedPaneSmoke.exe"
-$user = [Microsoft.Win32.Registry]::CurrentUser
-$volatile = [Microsoft.Win32.RegistryOptions]::Volatile
-$keys = [Collections.Generic.Stack[string]]::new()
-$allowList = 'Software\Kingsoft\Office\WPS\AddinsWL'
-$allowed = $false
-$createdList = $false
-$counter = "Software\Microsoft\Office\Word\AddinsData\$name.Connect"
-if ($null -ne $user.OpenSubKey($counter)) { throw "Existing test ID" }
+if (!$buildOnly) {
+    $user = [Microsoft.Win32.Registry]::CurrentUser
+    $volatile = [Microsoft.Win32.RegistryOptions]::Volatile
+    $keys = [Collections.Generic.Stack[string]]::new()
+    $allowList = 'Software\Kingsoft\Office\WPS\AddinsWL'
+    $allowed = $false
+    $createdList = $false
+    $counter = "Software\Microsoft\Office\Word\AddinsData\$name.Connect"
+    if ($null -ne $user.OpenSubKey($counter)) { throw "Existing test ID" }
+}
 
 function Set-TestSourceText([string]$source, [string]$marker, [string]$replacement, [int]$expected = 1) {
     # Stop before registration if a renamed ProgID or hook would leave the test
@@ -104,14 +112,30 @@ try {
     $sources += Join-Path $work "Connect.cs"
     $sources += Join-Path $work "TranslatorPaneControl.cs"
     $sources += Join-Path $PSScriptRoot "EmbeddedPaneProbe.cs"
-    if ($ClickWpsRibbon) { $sources += Join-Path $PSScriptRoot "WpsRibbonClick.cs" }
     $sources += Join-Path $PSScriptRoot "OfflineServices.cs"
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
     $csc = Join-Path $framework "csc.exe"
-    & $csc /nologo /platform:x64 /codepage:65001 /target:library "/out:$dll" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll $sources
-    if ($LASTEXITCODE -ne 0) { throw "Test add-in compilation failed." }
+    $variants = if ($buildOnly) { $false, $true } else { [bool]$ClickWpsRibbon }
+    foreach ($click in $variants) {
+        $files = $sources
+        if ($click) { $files += Join-Path $PSScriptRoot "WpsRibbonClick.cs" }
+        $output = if ($buildOnly -and $click) { Join-Path $work "$name.Click.dll" } else { $dll }
+        & $csc /nologo /platform:x64 /codepage:65001 /target:library "/out:$output" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll $files
+        if ($LASTEXITCODE -ne 0) { throw "Test add-in compilation failed." }
+        if ($buildOnly) {
+            $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($output))
+            if (!$binary.Contains("TestRibbonToggles") -or $binary.Contains("TestClickRibbon") -ne $click) {
+                throw "Unexpected embedded pane probe methods."
+            }
+            Write-Output "[PASS] Compiled x64 embedded pane probe, WPS click support: $click"
+        }
+    }
     & $csc /nologo /platform:x64 /codepage:65001 "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Management.dll "/r:$framework\WPF\WindowsBase.dll" "/r:$framework\WPF\UIAutomationClient.dll" "/r:$framework\WPF\UIAutomationTypes.dll" (Join-Path $PSScriptRoot "EmbeddedPaneSmoke.cs")
     if ($LASTEXITCODE -ne 0) { throw "Test driver compilation failed." }
+    if ($buildOnly) {
+        Write-Output "[PASS] Compiled x64 UI Automation driver, no registration or Office host"
+        return
+    }
     Copy-Item -LiteralPath $native -Destination $work
 
     Register-TestPaneClass "Connect" $connectGuid "DocTranslatorAddIn.Connect"
@@ -139,22 +163,24 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Embedded pane smoke failed for $kind." }
     }
 } finally {
-    foreach ($path in $keys) { $user.DeleteSubKeyTree($path, $false) }
-    if ($allowed) {
-        $list = $user.OpenSubKey($allowList, $true)
-        if ($list) {
-            $list.DeleteValue("$name.Connect", $false)
-            $empty = $list.ValueCount -eq 0 -and $list.SubKeyCount -eq 0
-            $list.Close()
-            if ($createdList -and $empty) { $user.DeleteSubKey($allowList, $false) }
+    if (!$buildOnly) {
+        foreach ($path in $keys) { $user.DeleteSubKeyTree($path, $false) }
+        if ($allowed) {
+            $list = $user.OpenSubKey($allowList, $true)
+            if ($list) {
+                $list.DeleteValue("$name.Connect", $false)
+                $empty = $list.ValueCount -eq 0 -and $list.SubKeyCount -eq 0
+                $list.Close()
+                if ($createdList -and $empty) { $user.DeleteSubKey($allowList, $false) }
+            }
         }
-    }
-    # Word may create its own counter when the temporary add-in loads.
-    $key = $user.OpenSubKey($counter)
-    if ($key) {
-        $ours = $key.SubKeyCount -eq 0 -and $key.ValueCount -eq 1 -and $key.GetValueNames()[0] -eq "LoadCount"
-        $key.Close()
-        if ($ours) { $user.DeleteSubKey($counter, $false) }
+        # Word may create its own counter when the temporary add-in loads.
+        $key = $user.OpenSubKey($counter)
+        if ($key) {
+            $ours = $key.SubKeyCount -eq 0 -and $key.ValueCount -eq 1 -and $key.GetValueNames()[0] -eq "LoadCount"
+            $key.Close()
+            if ($ours) { $user.DeleteSubKey($counter, $false) }
+        }
     }
     $target = [IO.Path]::GetFullPath($work)
     if ([IO.Path]::GetDirectoryName($target) -eq $tempRoot.TrimEnd('\') -and

@@ -3251,16 +3251,17 @@ namespace DocTranslatorAddIn
             if (_adapter == null) return;
             if (_running) { SetStatus(_isZh ? "翻译进行中，请先中止后再还原" : "Abort translation before restoring", true); return; }
             string prompt = _isZh ? "确认一键清除当前文档中的所有译文并恢复原文？\r\n（支持 Ctrl+Z 撤销）" : "Remove all translated paragraphs and restore original document?";
-            if (MessageBox.Show(this, prompt, _isZh ? "确认文档还原" : "Confirm Restore",
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
-                return;
             try
             {
-                var r = _adapter.HandleSyncRpc("doc.restoreOriginal", null) as Dictionary<string, object>;
+                var adapter = _adapter;
+                var r = adapter.RestoreOriginal(() => MessageBox.Show(this, prompt, _isZh ? "确认文档还原" : "Confirm Restore",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK,
+                    () => _running || _shuttingDown || adapter != _adapter);
+                if (r == null) return;
                 HighlightActiveViewButton("bilingual");
                 SetStatus(_isZh
-                    ? ("文档已还原，清除 " + (r != null ? r["removed"] : 0) + " 段译文")
-                    : ("Restored original (" + (r != null ? r["removed"] : 0) + " translations removed)"));
+                    ? ("文档已还原，清除 " + r["removed"] + " 段译文")
+                    : ("Restored original (" + r["removed"] + " translations removed)"));
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }

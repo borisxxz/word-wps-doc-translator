@@ -102,6 +102,8 @@ public sealed class OfflineComSmoke
 
     private static void CheckOfflineQueue()
     {
+        Console.WriteLine("[SIMULATED] Checking restore dialogs and helper actions with in-memory documents");
+        OfflineDocumentSmoke.RunChecks();
         OfflineBatchSmoke.RunChecks();
         Console.WriteLine("[SIMULATED] Replaying the host batch cases with in-memory tables");
         var host = new OfflineTableHost();
@@ -306,6 +308,74 @@ public sealed class OfflineComSmoke
         CheckOverlappingPanes(adapter, a, b, originalA, originalB, false);
         using (var pane = CreatePane(adapter))
             CheckPartialBatch(pane, a, b, originalA, originalB);
+        CheckBookmarkRestore(adapter, a, b, originalA, originalB);
+    }
+
+    private static int TranslationBookmarks(dynamic doc)
+    {
+        int count = 0;
+        bool show = Convert.ToBoolean(doc.Bookmarks.ShowHidden);
+        try
+        {
+            doc.Bookmarks.ShowHidden = true;
+            for (int i = 1; i <= doc.Bookmarks.Count; i++)
+            {
+                string name = doc.Bookmarks.Item(i).Name;
+                if (name.StartsWith("_DT_ORIG_") || name.StartsWith("_DT_TR_")) count++;
+            }
+        }
+        finally { doc.Bookmarks.ShowHidden = show; }
+        return count;
+    }
+
+    private void CheckBookmarkRestore(WordTranslateAdapter adapter, dynamic a, dynamic b, string originalA, string originalB)
+    {
+        // Create the real bookmark pairs in the body and both cells. Keep
+        // translation and restoration as two independently undoable actions.
+        a.Activate();
+        var scan = (Payload)adapter.HandleSyncRpc("doc.scanUnits", new Payload { { "includeRuns", false } });
+        var units = (List<Payload>)scan["units"];
+        Check(units.Count == 3 && TranslationBookmarks(a) == 0, "Expected three untranslated paragraphs");
+        adapter.HandleSyncRpc("doc.beginUndoGroup", null);
+        try
+        {
+            for (int i = units.Count - 1; i >= 0; i--)
+            {
+                var result = (Payload)adapter.HandleSyncRpc("doc.applyTranslation", new Payload {
+                    { "unitId", units[i]["id"] },
+                    { "payload", new Payload { { "placement", "below" }, { "translatedText", "Fresh" } } }
+                });
+                Check((bool)result["ok"], "Could not insert the translation for restoration");
+            }
+        }
+        finally { adapter.HandleSyncRpc("doc.endUndoGroup", null); }
+        string bilingual = originalA.Replace("Heading A", "Heading A\rFresh")
+            .Replace("Left A", "Left A\rFresh").Replace("Right A", "Right A\rFresh");
+        CheckDocument(a, bilingual);
+        Check(TranslationBookmarks(a) == 6, "Missing original or translation bookmark");
+        bool refused = false;
+        try { adapter.RestoreOriginal(() => { b.Activate(); return true; }); }
+        catch (InvalidOperationException ex) { refused = ex.Message.Contains("Active document changed"); }
+        Check(refused && app.ActiveDocument.FullName == b.FullName, "Restore continued after switching to B");
+        CheckDocument(b, originalB);
+        a.Activate();
+        Check(adapter.RestoreOriginal(() => false) == null, "Restore continued after cancellation");
+        CheckDocument(a, bilingual);
+        Check(TranslationBookmarks(a) == 6, "Bookmarks lost on cancelled or blocked restore");
+        Console.WriteLine("[PASS] Switch and cancel during restore confirmation: all 3 pairs intact");
+
+        var restored = adapter.RestoreOriginal(() => true);
+        Check((int)restored["removed"] == 3 && TranslationBookmarks(a) == 0, "Incomplete restore");
+        CheckDocument(a, originalA);
+        Check(app.UndoRecord.CustomRecordLevel == 0 && NativeHttpProxy.Pending.IsEmpty, "Restore left pending work");
+        a.Undo(1);
+        CheckDocument(a, bilingual);
+        Check(TranslationBookmarks(a) == 6, "Undo did not recover all bookmark pairs");
+        a.Undo(1);
+        CheckDocument(a, originalA);
+        CheckDocument(b, originalB);
+        Check(TranslationBookmarks(a) == 0, "Undo left translation bookmarks");
+        Console.WriteLine("[PASS] Restore body and both cells: one undo for restore, one for translation");
     }
 
     private static void CheckQueuedSwitch(TranslatorPaneControl pane, dynamic a, dynamic b, string originalA, string originalB)

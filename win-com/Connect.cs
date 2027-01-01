@@ -412,14 +412,13 @@ namespace DocTranslatorAddIn
         public void OnExportBilingual(IRibbonControl c) { RunRibbonAction("导出双语对照副本", () => _adapter.HandleSyncRpc("doc.exportCopy", new Dictionary<string, object> { { "mode", "bilingual" } })); }
         public void OnRestoreOriginal(IRibbonControl c)
         {
-            if (IsAnyPaneTranslating())
+            RunRibbonAction("一键文档还原", () =>
             {
-                MessageBox.Show("当前正在执行翻译任务，请先中止翻译后再还原文档。", "文档翻译", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-            if (MessageBox.Show("确认一键清除当前文档中的所有译文并恢复原文？", "文档还原确认",
-                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-            RunRibbonAction("一键文档还原", () => _adapter.HandleSyncRpc("doc.restoreOriginal", null));
+                var adapter = _adapter;
+                adapter.RestoreOriginal(() => MessageBox.Show("确认一键清除当前文档中的所有译文并恢复原文？", "文档还原确认",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK,
+                    () => adapter != _adapter || IsAnyPaneTranslating());
+            });
         }
     }
 }

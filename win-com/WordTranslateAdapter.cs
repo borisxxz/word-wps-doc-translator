@@ -99,6 +99,19 @@ namespace DocTranslatorAddIn
                 throw new InvalidOperationException("活动文档已切换，请切回原文档后重试。 / Active document changed. Switch back and retry.");
         }
 
+        private void CheckActionTarget(DocumentIdentity target, object doc)
+        {
+            EnsureWritableDocument(doc);
+            // A property read can process another Office window's activation.
+            RequireDocument(target, (object)GetActiveDocument());
+        }
+
+        private bool IsActive(DocumentIdentity target)
+        {
+            try { return target.Matches((object)GetActiveDocument()); }
+            catch { return false; }
+        }
+
         internal DocumentIdentity CheckTranslationTarget(string retryUnitId)
         {
             object doc = GetActiveDocument();
@@ -220,9 +233,9 @@ namespace DocTranslatorAddIn
                 case "doc.getSelectionText":
                     return GetSelectionText();
                 case "doc.insertAtCursor":
-                    return InsertAtCursor(p);
+                    return WriteHelperText(p, false);
                 case "doc.replaceSelection":
-                    return ReplaceSelection(p);
+                    return WriteHelperText(p, true);
                 case "doc.beginUndoGroup":
                     return BeginUndoGroup(GetStr(p, "label", "文档翻译"));
                 case "doc.endUndoGroup":
@@ -1395,6 +1408,9 @@ namespace DocTranslatorAddIn
         {
             public string Name;
             public bool DeletePrecedingCr;
+            public string Text;
+            public int Start, End;
+            public int? Story;
         }
 
         /// Pre-computes safe deletion strategy BEFORE StartCustomRecord so WPS never receives an E_FAIL mid-transaction!
@@ -1407,17 +1423,27 @@ namespace DocTranslatorAddIn
 
             foreach (var entry in entries)
             {
-                bool delPrev = false;
+                var item = new DeletePlanEntry { Name = entry.Key };
                 try
                 {
-                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key))) continue;
+                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
+                    {
+                        if (targetPrefix == TrPrefix)
+                            throw new InvalidOperationException("译文书签已变化，请重新扫描 / Source changed. Rescan document.");
+                        continue;
+                    }
                     dynamic bm = doc.Bookmarks.Item(entry.Key);
-                    dynamic rng = bm.Range.Duplicate;
+                    dynamic rng = null;
                     try
                     {
+                        rng = bm.Range.Duplicate;
                         string raw = Convert.ToString(rng.Text) ?? "";
                         int s = Convert.ToInt32(rng.Start);
                         int e = Convert.ToInt32(rng.End);
+                        item.Text = raw;
+                        item.Start = s;
+                        item.End = e;
+                        try { item.Story = Convert.ToInt32(rng.StoryType); } catch { }
 
                         bool isPlacedBeforePair = false;
                         string pairName = pairPrefix + entry.Key.Substring(targetPrefix.Length);
@@ -1444,94 +1470,141 @@ namespace DocTranslatorAddIn
                                 try
                                 {
                                     prevCh.SetRange(s - 1, s);
-                                    if (Convert.ToString(prevCh.Text) == "\r") delPrev = true;
+                                    item.DeletePrecedingCr = Convert.ToString(prevCh.Text) == "\r";
                                 }
+                                catch { } // Some WPS stories cannot probe the preceding character.
                                 finally { ReleaseCom((object)prevCh); }
                             }
                         }
                     }
                     finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
                 }
-                catch { }
-                plan.Add(new DeletePlanEntry { Name = entry.Key, DeletePrecedingCr = delPrev });
+                catch
+                {
+                    // Never run an incomplete delete plan on the original.
+                    if (targetPrefix == TrPrefix) throw;
+                }
+                plan.Add(item);
             }
             return plan;
         }
 
-        private object RestoreOriginal()
+        // Keep the record returned by the application. Looking it up again in
+        // finally could close a different window's undo group after a switch.
+        private object StartActionUndo(string label)
         {
-            dynamic doc = GetActiveDocument();
-            EnsureWritableDocument(doc);
-            int removed = 0;
-
-            bool prevUpdate = true;
-            bool prevTrack = false;
-            bool prevShow = false;
-            int prevScroll = -1;
-            try { prevScroll = Convert.ToInt32(_app.ActiveWindow.ActivePane.VerticalPercentScrolled); } catch { }
-            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
-            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-            try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
-
-            // Pre-compute read-only probes BEFORE StartCustomRecord (prevents WPS UndoRecord E_FAIL rollback!)
-            var origEntries = GetTrackedBookmarkEntries((object)doc, OrigPrefix);
-            var deletePlan = BuildSafeDeletePlan((object)doc, TrPrefix, OrigPrefix);
-
-            bool undoStarted = false;
-            try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("文档翻译-一键还原"); undoStarted = true; } } catch { }
-
+            if (_undoRecord != null) return null;
             try
             {
-                foreach (var entry in origEntries)
-                {
-                    try
-                    {
-                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
-                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0;
-                    }
-                    catch { }
-                }
+                object record = _app.UndoRecord;
+                if (_undoRecord != null) return null;
+                ((dynamic)record).StartCustomRecord(label);
+                return record;
+            }
+            catch { return null; }
+        }
 
-                foreach (var item in deletePlan)
+        private static void EndActionUndo(object record)
+        {
+            if (record != null) { try { ((dynamic)record).EndCustomRecord(); } catch { } }
+        }
+
+        private static void RemoveBookmark(dynamic doc, string name, Action check)
+        {
+            if (!Convert.ToBoolean(doc.Bookmarks.Exists(name))) return;
+            dynamic bookmark = doc.Bookmarks.Item(name);
+            try { check(); bookmark.Delete(); }
+            finally { ReleaseCom((object)bookmark); }
+        }
+
+        private static void CheckRange(dynamic range, int start, int end, string text, int? story = null)
+        {
+            if (Convert.ToInt32(range.Start) != start || Convert.ToInt32(range.End) != end ||
+                (story.HasValue && Convert.ToInt32(range.StoryType) != story.Value) ||
+                (Convert.ToString(range.Text) ?? "") != text)
+                throw new InvalidOperationException("原文已修改，请重新扫描 / Source changed. Rescan document.");
+        }
+
+        internal Dictionary<string, object> RestoreOriginal(Func<bool> confirm = null, Func<bool> busy = null)
+        {
+            dynamic doc = GetActiveDocument();
+            var target = new DocumentIdentity((object)doc);
+            if (confirm != null && !confirm()) return null;
+            RequireDocument(target, (object)GetActiveDocument());
+            Action check = () =>
+            {
+                CheckActionTarget(target, (object)doc);
+                if (_undoBatch != null || (busy != null && busy()))
+                    throw new InvalidOperationException("当前任务已变化，请稍后重试。 / Document task changed. Please retry.");
+            };
+            check();
+
+            int removed = 0;
+            int prevScroll = -1;
+            bool prevUpdate = false, prevTrack = false, prevShow = false;
+            object undo = null;
+            try
+            {
+                try { prevScroll = Convert.ToInt32(_app.ActiveWindow.ActivePane.VerticalPercentScrolled); } catch { }
+                try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+                // Probe paragraph boundaries before StartCustomRecord. WPS can
+                // invalidate an undo group when a boundary probe fails.
+                var originals = GetTrackedBookmarkEntries((object)doc, OrigPrefix);
+                var plan = BuildSafeDeletePlan((object)doc, TrPrefix, OrigPrefix);
+                check();
+                try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); if (prevUpdate) _app.ScreenUpdating = false; } catch { }
+                undo = StartActionUndo("文档翻译-一键还原");
+                try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+                check();
+
+                foreach (var item in plan)
                 {
+                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(item.Name)))
+                        throw new InvalidOperationException("译文书签已变化，请重新扫描 / Source changed. Rescan document.");
+                    dynamic bm = doc.Bookmarks.Item(item.Name);
+                    dynamic rng = null;
                     try
                     {
-                        if (!Convert.ToBoolean(doc.Bookmarks.Exists(item.Name))) continue;
-                        dynamic bm = doc.Bookmarks.Item(item.Name);
-                        dynamic rng = bm.Range.Duplicate;
-                        try
+                        rng = bm.Range.Duplicate;
+                        CheckRange((object)rng, item.Start, item.End, item.Text, item.Story);
+                        if (item.DeletePrecedingCr)
                         {
-                            if (item.DeletePrecedingCr)
-                            {
-                                string raw = Convert.ToString(rng.Text) ?? "";
-                                int s = Convert.ToInt32(rng.Start);
-                                int e = Convert.ToInt32(rng.End);
-                                int trimEnd = raw.EndsWith("\r") ? (e - 1) : e;
-                                if (s > 0 && trimEnd >= s) rng.SetRange(s - 1, trimEnd);
-                            }
-                            rng.Text = "";
-                            removed++;
+                            bool trim = item.Text.EndsWith("\r", StringComparison.Ordinal);
+                            int end = trim ? item.End - 1 : item.End;
+                            string expected = "\r" + (trim ? item.Text.Substring(0, item.Text.Length - 1) : item.Text);
+                            rng.SetRange(item.Start - 1, end);
+                            CheckRange((object)rng, item.Start - 1, end, expected, item.Story);
                         }
-                        finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                        check();
+                        rng.Text = "";
+                        removed++;
                     }
-                    catch { }
-                    SafeDeleteBookmark((object)doc, item.Name);
+                    finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                    RemoveBookmark((object)doc, item.Name, check);
                 }
 
-                foreach (var entry in GetTrackedBookmarkEntries((object)doc, OrigPrefix))
+                // Rejected deletions must leave the original view intact.
+                foreach (var entry in originals)
                 {
-                    SafeDeleteBookmark((object)doc, entry.Key);
+                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key))) continue;
+                    dynamic font = doc.Bookmarks.Item(entry.Key).Range.Font;
+                    try { check(); font.Hidden = 0; }
+                    finally { ReleaseCom((object)font); }
+                    RemoveBookmark((object)doc, entry.Key, check);
                 }
+                check();
             }
             finally
             {
-                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
-                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
                 if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
-                if (prevScroll >= 0) { try { _app.ActiveWindow.ActivePane.VerticalPercentScrolled = prevScroll; } catch { } }
-                try { _app.ScreenUpdating = prevUpdate; } catch { }
+                EndActionUndo(undo);
+                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+                if (prevScroll >= 0 && IsActive(target))
+                {
+                    try { _app.ActiveWindow.ActivePane.VerticalPercentScrolled = prevScroll; } catch { }
+                }
+                if (prevUpdate) { try { _app.ScreenUpdating = true; } catch { } }
             }
-
             return new Dictionary<string, object> { { "ok", true }, { "removed", removed } };
         }
 
@@ -1677,70 +1750,59 @@ namespace DocTranslatorAddIn
 
         private object GetSelectionText()
         {
-            GetActiveDocument();
+            var target = new DocumentIdentity((object)GetActiveDocument());
             string txt = "";
             try { txt = CleanText(Convert.ToString(_app.Selection.Text) ?? ""); } catch { }
+            RequireDocument(target, (object)GetActiveDocument());
             return new Dictionary<string, object> { { "text", txt } };
         }
 
-        private object InsertAtCursor(Dictionary<string, object> p)
-        {
-            dynamic doc = GetActiveDocument();
-            EnsureWritableDocument(doc);
-            string text = GetStr(p, "text").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
-            if (!string.IsNullOrEmpty(text))
-            {
-                bool undoStarted = false;
-                try { _app.UndoRecord.StartCustomRecord("插入译文"); undoStarted = true; } catch { }
-                dynamic r = null;
-                try
-                {
-                    r = _app.Selection.Range.Duplicate;
-                    r.Collapse(0); // wdCollapseEnd
-                    r.Text = text;
-                    r.Collapse(0);
-                    r.Select();
-                }
-                finally
-                {
-                    ReleaseCom((object)r);
-                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
-                }
-            }
-            return new Dictionary<string, object> { { "ok", true } };
-        }
-
-        private object ReplaceSelection(Dictionary<string, object> p)
+        private object WriteHelperText(Dictionary<string, object> p, bool replace)
         {
             dynamic doc = GetActiveDocument();
             var target = new DocumentIdentity((object)doc);
-            EnsureWritableDocument(doc);
-            int selStart = 0, selEnd = 0;
-            try { selStart = Convert.ToInt32(_app.Selection.Start); selEnd = Convert.ToInt32(_app.Selection.End); } catch { }
-            if (selEnd <= selStart)
-                throw new InvalidOperationException("请先在文档中选中要替换的文本 / Please select text in the document first.");
+            CheckActionTarget(target, (object)doc);
             string text = GetStr(p, "text").Replace("\r\n", "\v").Replace("\r", "\v").Replace("\n", "\v");
             if (!string.IsNullOrEmpty(text))
             {
-                bool undoStarted = false;
+                object undo = null;
                 bool prevTrack = false;
-                dynamic r = null;
+                dynamic range = null;
                 try
                 {
-                    r = _app.Selection.Range.Duplicate;
-                    string rawSel = Convert.ToString(r.Text) ?? "";
-                    TrimRangeEnd(r, rawSel);
-                    try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } } catch { }
-                    try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-                    RequireDocument(target, GetActiveDocument());
-                    r.Text = text;
-                    r.Select();
+                    // Selection belongs to the application. Retain its duplicate
+                    // before opening an undo record can activate another window.
+                    range = _app.Selection.Range.Duplicate;
+                    if (replace)
+                    {
+                        if (Convert.ToInt32(range.End) <= Convert.ToInt32(range.Start))
+                            throw new InvalidOperationException("请先在文档中选中要替换的文本 / Please select text in the document first.");
+                        TrimRangeEnd(range, Convert.ToString(range.Text) ?? "");
+                    }
+                    else range.Collapse(0); // wdCollapseEnd
+                    int start = Convert.ToInt32(range.Start), end = Convert.ToInt32(range.End);
+                    string source = Convert.ToString(range.Text) ?? "";
+                    CheckActionTarget(target, (object)doc);
+                    undo = StartActionUndo(replace ? "替换选中译文" : "插入译文");
+                    if (replace)
+                    {
+                        try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+                    }
+                    CheckRange((object)range, start, end, source);
+                    CheckActionTarget(target, (object)doc);
+                    range.Text = text;
+                    try
+                    {
+                        if (!replace) range.Collapse(0);
+                        if (IsActive(target)) range.Select();
+                    }
+                    catch { } // The write completed even if the selection cannot be restored.
                 }
                 finally
                 {
-                    ReleaseCom((object)r);
                     if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
-                    if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
+                    EndActionUndo(undo);
+                    ReleaseCom((object)range);
                 }
             }
             return new Dictionary<string, object> { { "ok", true } };
