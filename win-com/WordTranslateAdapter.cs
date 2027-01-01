@@ -20,7 +20,8 @@ namespace DocTranslatorAddIn
         private long _scanGeneration;
         private DocumentIdentity _scannedDocument;
         private bool _scanning;
-        private bool _externalUndoActive;
+        private object _undoRecord;
+        private TranslationBatch _undoBatch;
 
         public WordTranslateAdapter(object application)
         {
@@ -42,10 +43,13 @@ namespace DocTranslatorAddIn
 
         public void DisposeCachedRanges()
         {
+            _scannedDocument = null;
+            // A new scan in a different pane supersedes this batch. Close its
+            // record now, so its eventual completion cannot close the new one.
+            if (_undoBatch != null) EndUndoGroup(_undoBatch);
             foreach (var kv in _unitRanges) ReleaseCom((object)kv.Value);
             _unitRanges.Clear();
             _unitSources.Clear();
-            _scannedDocument = null;
         }
 
         private static string GetDocKey(dynamic doc)
@@ -98,15 +102,67 @@ namespace DocTranslatorAddIn
         internal DocumentIdentity CheckTranslationTarget(string retryUnitId)
         {
             object doc = GetActiveDocument();
-            var target = new DocumentIdentity(doc);
+            var target = retryUnitId == null ? new DocumentIdentity(doc) : _scannedDocument;
             EnsureWritableDocument(doc);
             if (retryUnitId != null)
             {
-                RequireDocument(_scannedDocument, doc);
+                RequireDocument(target, doc);
                 if (!_unitRanges.ContainsKey(retryUnitId))
                     throw new InvalidOperationException("段落已失效，请重新扫描。 / Paragraph expired. Rescan the document.");
             }
             return target;
+        }
+
+        // Created once per run, including retries. Use only on the Office STA.
+        // A failed run must stay stopped even if A is active again by the time
+        // a second reply arrives. The scan remains usable for an explicit retry.
+        internal sealed class TranslationBatch
+        {
+            private readonly WordTranslateAdapter _adapter;
+            private readonly DocumentIdentity _target;
+            private readonly long _generation;
+            private string _error;
+
+            internal TranslationBatch(WordTranslateAdapter adapter, DocumentIdentity target)
+            {
+                _adapter = adapter;
+                _target = target;
+                _generation = adapter._scanGeneration;
+            }
+
+            internal bool HasCurrentScan
+            {
+                get { return _target == _adapter._scannedDocument && _generation == _adapter._scanGeneration; }
+            }
+
+            internal object CurrentDocument()
+            {
+                if (_error != null) throw new InvalidOperationException(_error);
+                try
+                {
+                    object doc = _adapter.GetActiveDocument();
+                    RequireDocument(_target, doc);
+                    // All window panes share the adapter. A rescan, even of
+                    // the same file, replaces the original scan identity.
+                    if (!HasCurrentScan)
+                        throw new InvalidOperationException("段落已失效，请重新扫描。 / Paragraph expired. Rescan the document.");
+                    return doc;
+                }
+                catch (Exception ex)
+                {
+                    _error = ex.Message;
+                    throw;
+                }
+            }
+
+            internal void CheckWritable(CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                EnsureWritableDocument(CurrentDocument());
+                // COM property reads can pump messages and change the document.
+                CurrentDocument();
+                token.ThrowIfCancellationRequested();
+            }
         }
 
         private static void EnsureWritableDocument(dynamic doc)
@@ -168,7 +224,7 @@ namespace DocTranslatorAddIn
                 case "doc.replaceSelection":
                     return ReplaceSelection(p);
                 case "doc.beginUndoGroup":
-                    return BeginUndoGroup(p);
+                    return BeginUndoGroup(GetStr(p, "label", "文档翻译"));
                 case "doc.endUndoGroup":
                     return EndUndoGroup();
                 case "secrets.load":
@@ -193,7 +249,9 @@ namespace DocTranslatorAddIn
                     throw new InvalidOperationException("当前文档处于「受保护视图」，请先点击顶部黄色栏「启用编辑」后再翻译。 / Document is in Protected View; click 'Enable Editing' first.");
                 throw new InvalidOperationException("请先打开一个文档 / No active document open.");
             }
-            return _app.ActiveDocument;
+            object active = _app.ActiveDocument;
+            if (active == null) throw new InvalidOperationException("请先打开一个文档 / No active document open.");
+            return active;
         }
 
         private static bool GetBool(Dictionary<string, object> p, string key, bool defVal)
@@ -570,16 +628,17 @@ namespace DocTranslatorAddIn
         internal object ScanUnits(Dictionary<string, object> p, DocumentIdentity expected = null, CancellationToken token = default(CancellationToken))
         {
             if (_scanning) throw new InvalidOperationException("正在扫描文档，请稍后重试。 / A scan is already in progress.");
-            token.ThrowIfCancellationRequested();
             _scanning = true;
             try
             {
+                // Even a rejected rescan expires all previously issued unit IDs.
+                DisposeCachedRanges();
+                _scanGeneration++;
+                token.ThrowIfCancellationRequested();
                 object doc = GetActiveDocument();
                 if (expected == null) expected = new DocumentIdentity(doc);
                 else RequireDocument(expected, doc);
                 EnsureWritableDocument(doc);
-                DisposeCachedRanges();
-                _scanGeneration++;
                 var result = CollectUnits(p, doc, expected, token);
                 // Selection belongs to the application and can change during a COM call.
                 RequireDocument(expected, GetActiveDocument());
@@ -973,22 +1032,34 @@ namespace DocTranslatorAddIn
             }
         }
 
-        private object BeginUndoGroup(Dictionary<string, object> p)
+        internal object BeginUndoGroup(string label, TranslationBatch batch = null)
         {
-            string label = GetStr(p, "label", "文档翻译");
-            if (!_externalUndoActive)
+            object record = null;
+            if (_undoRecord == null)
             {
-                try { _app.UndoRecord.StartCustomRecord(label); _externalUndoActive = true; } catch { }
+                try { record = _app.UndoRecord; } catch { }
+            }
+            // Both the property getter and StartCustomRecord can run another
+            // pane's callbacks. Claim the record before starting it, and never
+            // overwrite a newer owner when this call returns.
+            if (record != null && _undoRecord == null && (batch == null || batch.HasCurrentScan))
+            {
+                _undoRecord = record;
+                _undoBatch = batch;
+                try { ((dynamic)record).StartCustomRecord(label); }
+                catch { if (_undoBatch == batch) { _undoRecord = null; _undoBatch = null; } }
             }
             return new Dictionary<string, object> { { "ok", true } };
         }
 
-        private object EndUndoGroup()
+        internal object EndUndoGroup(TranslationBatch batch = null)
         {
-            if (_externalUndoActive)
+            if (_undoRecord != null && _undoBatch == batch)
             {
-                _externalUndoActive = false;
-                try { _app.UndoRecord.EndCustomRecord(); } catch { }
+                object record = _undoRecord;
+                _undoRecord = null;
+                _undoBatch = null;
+                try { ((dynamic)record).EndCustomRecord(); } catch { }
             }
             return new Dictionary<string, object> { { "ok", true } };
         }
@@ -1041,10 +1112,10 @@ namespace DocTranslatorAddIn
                 throw new InvalidOperationException(message);
         }
 
-        internal object ApplyTranslation(Dictionary<string, object> p, CancellationToken token = default(CancellationToken))
+        internal object ApplyTranslation(Dictionary<string, object> p, CancellationToken token = default(CancellationToken), TranslationBatch batch = null)
         {
             token.ThrowIfCancellationRequested();
-            dynamic doc = GetActiveDocument();
+            dynamic doc = batch == null ? (object)GetActiveDocument() : batch.CurrentDocument();
             EnsureWritableDocument(doc);
             string unitId = GetStr(p, "unitId");
             var payload = p != null && p.ContainsKey("payload") ? p["payload"] as Dictionary<string, object> : null;
@@ -1102,10 +1173,12 @@ namespace DocTranslatorAddIn
             Action checkWrite = () =>
             {
                 token.ThrowIfCancellationRequested();
+                EnsureWritableDocument(doc);
                 if (!_unitRanges.ContainsKey(unitId) || Convert.ToString(origRng.Text) != source ||
                     Convert.ToInt32(origRng.Start) != origStart || Convert.ToInt32(origRng.End) != origEnd)
                     throw new InvalidOperationException("原文已修改，请重新扫描 / Source changed. Rescan document.");
-                RequireDocument(scanned, GetActiveDocument());
+                if (batch == null) RequireDocument(scanned, GetActiveDocument());
+                else batch.CurrentDocument();
                 token.ThrowIfCancellationRequested();
             };
 
@@ -1115,7 +1188,7 @@ namespace DocTranslatorAddIn
             try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
             // WPS can put the revision toggle on its own undo step. Keep both
             // disabling and restoring tracking within the same record as the text.
-            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译"); undoStarted = true; } } catch { }
+            try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("文档翻译"); undoStarted = true; } } catch { }
             try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
 
             try
@@ -1277,7 +1350,7 @@ namespace DocTranslatorAddIn
             try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
             bool prevShow = false;
             try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
-            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译视图切换"); undoStarted = true; } } catch { }
+            try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("文档翻译视图切换"); undoStarted = true; } } catch { }
             try
             {
                 foreach (var entry in GetTrackedBookmarkEntries((object)doc, OrigPrefix))
@@ -1405,7 +1478,7 @@ namespace DocTranslatorAddIn
             var deletePlan = BuildSafeDeletePlan((object)doc, TrPrefix, OrigPrefix);
 
             bool undoStarted = false;
-            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("文档翻译-一键还原"); undoStarted = true; } } catch { }
+            try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("文档翻译-一键还原"); undoStarted = true; } } catch { }
 
             try
             {
@@ -1657,7 +1730,7 @@ namespace DocTranslatorAddIn
                     r = _app.Selection.Range.Duplicate;
                     string rawSel = Convert.ToString(r.Text) ?? "";
                     TrimRangeEnd(r, rawSel);
-                    try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } } catch { }
+                    try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("替换选中译文"); undoStarted = true; } } catch { }
                     try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
                     RequireDocument(target, GetActiveDocument());
                     r.Text = text;

@@ -113,8 +113,9 @@ namespace DocTranslatorAddIn
         private readonly List<Label> _wrapLabels = new List<Label>();
         private readonly List<Image> _ownedImages = new List<Image>();
 
-        // Session single-flight translation cache + global AIMD/Retry-After rate gate
-        private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _sessionCache = new ConcurrentDictionary<string, Lazy<Task<string>>>();
+        // Only committed translations may be reused by a later run. Replacing
+        // the cache when settings change also isolates any run still in flight.
+        private ConcurrentDictionary<string, string> _sessionCache = new ConcurrentDictionary<string, string>();
         private long _rateGateUntilTicks;
 
         private List<Dictionary<string, object>> _profiles = new List<Dictionary<string, object>>();
@@ -2244,7 +2245,7 @@ namespace DocTranslatorAddIn
             _editingProfileId = Convert.ToString(np["id"]);
             _activeProfileId = _editingProfileId;
             _secretsCorrupt = false;
-            _sessionCache.Clear();
+            _sessionCache = new ConcurrentDictionary<string, string>();
             BindProfileCombos();
             try
             {
@@ -2326,7 +2327,7 @@ namespace DocTranslatorAddIn
         {
             CaptureEditorToProfile();
             _secretsCorrupt = false;
-            _sessionCache.Clear();
+            _sessionCache = new ConcurrentDictionary<string, string>();
             BindProfileCombos();
             try
             {
@@ -2476,7 +2477,8 @@ namespace DocTranslatorAddIn
             bool deferUnescape,
             int retries,
             int timeoutMs,
-            CancellationToken ct)
+            CancellationToken ct,
+            Func<Action, Task> dispatch = null)
         {
             for (int attempt = 0; ; attempt++)
             {
@@ -2504,7 +2506,7 @@ namespace DocTranslatorAddIn
                 int extraDelayMs = 0;
                 try
                 {
-                    var httpResp = await NativeHttpProxy.SendAsync(reqSpec, ct, timeoutMs).ConfigureAwait(false);
+                    var httpResp = await NativeHttpProxy.SendAsync(reqSpec, ct, timeoutMs, dispatch).ConfigureAwait(false);
                     ct.ThrowIfCancellationRequested();
                     int status = Convert.ToInt32(httpResp["status"]);
                     string body = Convert.ToString(httpResp["body"]);
@@ -2566,7 +2568,8 @@ namespace DocTranslatorAddIn
             bool deferUnescape,
             int retries,
             int timeoutMs,
-            CancellationToken ct)
+            CancellationToken ct,
+            Func<Action, Task> dispatch = null)
         {
             string pType = GetStr(profile, "type", "microsoft-free");
             bool isLlm = IsLlmProvider(pType);
@@ -2594,7 +2597,7 @@ namespace DocTranslatorAddIn
                 }
             }
 
-            string translated = await TranslateChunkedAsync(profile, textToChunk, srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, isLlm ? matchedTerms : null, contextPrev, deferUnescape, retries, timeoutMs, ct).ConfigureAwait(false);
+            string translated = await TranslateChunkedAsync(profile, textToChunk, srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, isLlm ? matchedTerms : null, contextPrev, deferUnescape, retries, timeoutMs, ct, dispatch).ConfigureAwait(false);
 
             if (useMtGlossary && mtReplacements != null)
             {
@@ -2610,7 +2613,7 @@ namespace DocTranslatorAddIn
                     else
                     {
                         DiagLog.Warn("MTGlossary", "Sentinel dropped (" + missing + "); retrying clean text");
-                        translated = await TranslateChunkedAsync(profile, sendText, srcLang, tgtLang, hasInlineStyles, false, null, contextPrev, deferUnescape, retries, timeoutMs, ct).ConfigureAwait(false);
+                        translated = await TranslateChunkedAsync(profile, sendText, srcLang, tgtLang, hasInlineStyles, false, null, contextPrev, deferUnescape, retries, timeoutMs, ct, dispatch).ConfigureAwait(false);
                     }
                 }
             }
@@ -2629,7 +2632,8 @@ namespace DocTranslatorAddIn
             bool deferUnescape,
             int retries,
             int timeoutMs,
-            CancellationToken ct)
+            CancellationToken ct,
+            Func<Action, Task> dispatch)
         {
             string pType = GetStr(profile, "type", "microsoft-free");
             var splitRes = RustCoreBridge.Invoke("split_chunks", new Dictionary<string, object>
@@ -2644,12 +2648,12 @@ namespace DocTranslatorAddIn
                 if (raw != null) foreach (var o in raw) chunks.Add(Convert.ToString(o));
             }
             if (chunks.Count <= 1)
-                return await TranslateSingleChunkAsync(profile, text, srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, matchedTerms, contextPrev, deferUnescape, retries, timeoutMs, ct).ConfigureAwait(false);
+                return await TranslateSingleChunkAsync(profile, text, srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, matchedTerms, contextPrev, deferUnescape, retries, timeoutMs, ct, dispatch).ConfigureAwait(false);
 
             var sb = new StringBuilder();
             for (int i = 0; i < chunks.Count; i++)
             {
-                string part = await TranslateSingleChunkAsync(profile, chunks[i], srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, matchedTerms, i == 0 ? contextPrev : null, deferUnescape, retries, timeoutMs, ct).ConfigureAwait(false);
+                string part = await TranslateSingleChunkAsync(profile, chunks[i], srcLang, tgtLang, hasInlineStyles, hasGlossaryMarkup, matchedTerms, i == 0 ? contextPrev : null, deferUnescape, retries, timeoutMs, ct, dispatch).ConfigureAwait(false);
                 if (i > 0 && sb.Length > 0 && part.Length > 0)
                 {
                     char lastC = sb[sb.Length - 1];
@@ -2668,6 +2672,48 @@ namespace DocTranslatorAddIn
             {
                 byte[] b = sha.ComputeHash(Encoding.UTF8.GetBytes(input));
                 return BitConverter.ToString(b, 0, 8).Replace("-", "");
+            }
+        }
+
+        // Share in-flight work only within this batch. A later manual retry
+        // must never see a reply that was rejected at the write boundary.
+        private sealed class BatchCache
+        {
+            private readonly ConcurrentDictionary<string, string> _committed;
+            private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _requests =
+                new ConcurrentDictionary<string, Lazy<Task<string>>>();
+            private int _hits;
+
+            internal BatchCache(ConcurrentDictionary<string, string> committed) { _committed = committed; }
+            internal int Hits { get { return Volatile.Read(ref _hits); } }
+
+            internal async Task<string> GetAsync(string key, Func<Task<string>> translate)
+            {
+                if (key == null) return await translate().ConfigureAwait(false);
+                string text;
+                if (!_committed.TryGetValue(key, out text))
+                {
+                    var mine = new Lazy<Task<string>>(translate);
+                    var shared = _requests.GetOrAdd(key, mine);
+                    if (mine == shared)
+                    {
+                        try { return await mine.Value.ConfigureAwait(false); }
+                        catch
+                        {
+                            Lazy<Task<string>> removed;
+                            _requests.TryRemove(key, out removed);
+                            throw;
+                        }
+                    }
+                    text = await shared.Value.ConfigureAwait(false);
+                }
+                Interlocked.Increment(ref _hits);
+                return text;
+            }
+
+            internal void Commit(string key, string text)
+            {
+                if (key != null) _committed.TryAdd(key, text);
             }
         }
 
@@ -2743,14 +2789,15 @@ namespace DocTranslatorAddIn
             bool fromButton = trigger.Focused;
             bool keepProgress = _pnlProgress.Visible;
 
-            bool undoGroupOpened = false;
+            var adapter = _adapter;
+            WordTranslateAdapter.TranslationBatch batch = null;
             try
             {
                 var profile = new Dictionary<string, object>(profileRef);
                 string pType = GetStr(profile, "type", "microsoft-free");
 
                 string retryId = retryUnits != null && retryUnits.Count > 0 ? GetStr(retryUnits[0], "id") : null;
-                var target = _adapter.CheckTranslationTarget(retryId);
+                var target = adapter.CheckTranslationTarget(retryId);
                 ct.ThrowIfCancellationRequested();
 
                 string srcLang = SelectedLangCode(_cboSrcLang, true);
@@ -2787,7 +2834,7 @@ namespace DocTranslatorAddIn
                 if (retryUnits != null) units = retryUnits;
                 else
                 {
-                    var scan = _adapter.ScanUnits(new Dictionary<string, object>
+                    var scan = adapter.ScanUnits(new Dictionary<string, object>
                     {
                         { "selectionOnly", selectionOnly },
                         { "body", _chkBody.Checked }, { "tables", _chkTables.Checked },
@@ -2803,6 +2850,14 @@ namespace DocTranslatorAddIn
                 ct.ThrowIfCancellationRequested();
                 if (units.Count == 0) { SetStatus(_isZh ? "未检测到可翻译段落" : "No translatable paragraphs found", true); return; }
 
+                batch = new WordTranslateAdapter.TranslationBatch(adapter, target);
+                batch.CheckWritable(ct);
+                Func<Action, Task> dispatch = send => MarshalToUiAsync(() =>
+                {
+                    batch.CheckWritable(ct);
+                    send();
+                }, ct);
+                var cache = new BatchCache(_sessionCache);
                 object glossaryEntries = RustCoreBridge.Invoke("parse_glossary", new Dictionary<string, object> { { "text", _glossaryText } });
                 string cfgHash = ComputeShortHash(GetStr(profile, "id") + "|" + pType + "|" + GetStr(profile, "model") + "|" + srcLang + "|" + tgtLang + "|" + _customPrompt + "|" + _glossaryText);
 
@@ -2816,19 +2871,14 @@ namespace DocTranslatorAddIn
                 _progBar.Value = 0;
                 _lblProgStats.Text = string.Format(_isZh ? "准备翻译 {0} 段..." : "Preparing {0} paragraphs...", units.Count);
 
-                try
-                {
-                    _adapter.HandleSyncRpc("doc.beginUndoGroup", new Dictionary<string, object> { { "label", _isZh ? "文档批量翻译" : "Document Translation" } });
-                    undoGroupOpened = true;
-                }
-                catch { }
+                adapter.BeginUndoGroup(_isZh ? "文档批量翻译" : "Document Translation", batch);
 
                 // Reading inline font properties can return focus to Word while
                 // scanning. Recover only in the same, still active host window.
                 if (fromButton && !ContainsFocus && _btnAbort.CanFocus && CanFocusInHost)
                     _btnAbort.Focus();
 
-                int done = 0, translated = 0, skipped = 0, failed = 0, cacheHits = 0;
+                int done = 0, translated = 0, skipped = 0, failed = 0;
                 var runSw = Stopwatch.StartNew();
                 bool isHtmlProvider = IsHtmlEntityProvider(pType);
 
@@ -2850,6 +2900,7 @@ namespace DocTranslatorAddIn
                                 int remSec = (int)Math.Ceiling((units.Count - done) / speed);
                                 eta = _isZh ? (" · 预计剩余 " + remSec + "s") : (" · ETA " + remSec + "s");
                             }
+                            int cacheHits = cache.Hits;
                             string cacheStr = cacheHits > 0 ? (_isZh ? (" · 缓存 " + cacheHits) : (" · Cache " + cacheHits)) : "";
                             _lblProgStats.Text = _isZh
                                 ? string.Format("{0}% ({1}/{2} · 已译 {3} · 跳过 {4} · 失败 {5}{6} · {7:0.0}段/秒{8})", pct, done, units.Count, translated, skipped, failed, cacheStr, speed, eta)
@@ -2869,6 +2920,8 @@ namespace DocTranslatorAddIn
                         tasks.Add(Task.Run(async () =>
                         {
                             bool acquired = false;
+                            string cacheKey = null;
+                            string rawTr = null;
                             string plainTr = null;
                             object styledSpans = null;
                             object baseStyle = null;
@@ -2922,43 +2975,11 @@ namespace DocTranslatorAddIn
                                 var matchedTerms = RustCoreBridge.Invoke("match_glossary", new Dictionary<string, object> { { "text", txt }, { "entries", glossaryEntries } }) as IList;
 
                                 bool deferUnescape = hasInline && isHtmlProvider;
-                                string cacheKey = cfgHash + "|" + (hasInline ? "1" : "0") + "|" + sendText;
-                                string rawTr;
-
-                                if (ctxPrev.Count == 0 && _sessionCache.ContainsKey(cacheKey))
-                                {
-                                    Lazy<Task<string>> existing;
-                                    if (_sessionCache.TryGetValue(cacheKey, out existing))
-                                    {
-                                        rawTr = await existing.Value.ConfigureAwait(false);
-                                        Interlocked.Increment(ref cacheHits);
-                                    }
-                                    else rawTr = await TranslateParagraphPipelineAsync(profile, sendText, srcLang, tgtLang, hasInline, matchedTerms, ctxPrev, deferUnescape, 2, 60000, ct).ConfigureAwait(false);
-                                }
-                                else if (ctxPrev.Count == 0)
-                                {
-                                    bool createdMine = false;
-                                    var lazy = _sessionCache.GetOrAdd(cacheKey, _ =>
-                                    {
-                                        createdMine = true;
-                                        return new Lazy<Task<string>>(() => TranslateParagraphPipelineAsync(profile, sendText, srcLang, tgtLang, hasInline, matchedTerms, ctxPrev, deferUnescape, 2, 60000, ct));
-                                    });
-                                    try
-                                    {
-                                        rawTr = await lazy.Value.ConfigureAwait(false);
-                                        if (!createdMine) Interlocked.Increment(ref cacheHits);
-                                    }
-                                    catch
-                                    {
-                                        Lazy<Task<string>> removed;
-                                        _sessionCache.TryRemove(cacheKey, out removed);
-                                        throw;
-                                    }
-                                }
-                                else
-                                {
-                                    rawTr = await TranslateParagraphPipelineAsync(profile, sendText, srcLang, tgtLang, hasInline, matchedTerms, ctxPrev, deferUnescape, 2, 60000, ct).ConfigureAwait(false);
-                                }
+                                if (ctxPrev.Count == 0)
+                                    cacheKey = cfgHash + "|" + (hasInline ? "1" : "0") + "|" + sendText;
+                                rawTr = await cache.GetAsync(cacheKey, () => TranslateParagraphPipelineAsync(profile, sendText,
+                                    srcLang, tgtLang, hasInline, matchedTerms, ctxPrev, deferUnescape, 2, 60000, ct, dispatch))
+                                    .ConfigureAwait(false);
 
                                 if (ct.IsCancellationRequested) return;
 
@@ -3001,7 +3022,7 @@ namespace DocTranslatorAddIn
                             {
                                 await MarshalToUiAsync(() =>
                                 {
-                                    var result = _adapter.ApplyTranslation(new Dictionary<string, object>
+                                    var result = adapter.ApplyTranslation(new Dictionary<string, object>
                                     {
                                         { "unitId", u["id"] },
                                         { "payload", new Dictionary<string, object>
@@ -3011,11 +3032,12 @@ namespace DocTranslatorAddIn
                                                 { "translationColor", _translationHexColor }, { "highlightColor", hlColor }, { "stripNumbering", stripNum }
                                             }
                                         }
-                                    }, ct) as Dictionary<string, object>;
+                                    }, ct, batch) as Dictionary<string, object>;
                                     if (result == null || !result.ContainsKey("ok") || !object.Equals(result["ok"], true))
                                         throw new InvalidOperationException("未写入译文，请检查原文并重新扫描 / Write failed. Rescan document.");
                                 }, ct).ConfigureAwait(false);
 
+                                cache.Commit(cacheKey, rawTr);
                                 Interlocked.Increment(ref translated); Interlocked.Increment(ref done); refreshProg();
                             }
                             catch (OperationCanceledException) { }
@@ -3054,7 +3076,7 @@ namespace DocTranslatorAddIn
             }
             finally
             {
-                if (undoGroupOpened && _adapter != null) { try { _adapter.HandleSyncRpc("doc.endUndoGroup", null); } catch { } }
+                if (batch != null) adapter.EndUndoGroup(batch);
                 var curCts = Interlocked.Exchange(ref _cts, null);
                 if (curCts != null) { try { curCts.Dispose(); } catch { } }
                 _running = false;

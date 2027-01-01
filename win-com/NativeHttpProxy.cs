@@ -67,7 +67,13 @@ namespace DocTranslatorAddIn
             return 0;
         }
 
-        public static async Task<Dictionary<string, object>> SendAsync(Dictionary<string, object> req, CancellationToken ct, int timeoutMs)
+        public static Task<Dictionary<string, object>> SendAsync(Dictionary<string, object> req, CancellationToken ct, int timeoutMs)
+        {
+            return SendAsync(req, ct, timeoutMs, null);
+        }
+
+        internal static async Task<Dictionary<string, object>> SendAsync(Dictionary<string, object> req, CancellationToken ct,
+            int timeoutMs, Func<Action, Task> dispatch)
         {
             string methodStr = req.ContainsKey("method") && req["method"] != null
                 ? Convert.ToString(req["method"]).ToUpperInvariant()
@@ -137,7 +143,14 @@ namespace DocTranslatorAddIn
                     }
                 }
 
-                using (var resp = await _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false))
+                // Resolve the proxy and prepare headers/content on the worker.
+                // The batch dispatcher checks Office and starts the request in
+                // one host callback, without waiting there for the response.
+                Task<HttpResponseMessage> pending = null;
+                Action send = () => pending = _client.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, linked.Token);
+                if (dispatch == null) send();
+                else await dispatch(send).ConfigureAwait(false);
+                using (var resp = await pending.ConfigureAwait(false))
                 {
                     int retryAfterMs = ParseRetryAfterMs(resp);
                     string respBody;

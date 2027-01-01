@@ -214,6 +214,39 @@ public sealed class OfflineComSmoke
         }
     }
 
+    private static void CheckQueuedSwitch(TranslatorPaneControl pane, dynamic a, dynamic b, string originalA, string originalB)
+    {
+        // Two outstanding requests leave one paragraph waiting for a slot.
+        Field<NumericUpDown>(pane, "_numConcurrency").Value = 2;
+        pane.TriggerTranslate(false);
+        var first = NextRequest();
+        var second = NextRequest();
+        var failed = Field<ListBox>(pane, "_lstFailed");
+        b.Activate();
+        Reply(first, "Late");
+        Wait(() => failed.Items.Count > 0 || !NativeHttpProxy.Pending.IsEmpty, "Reject first response in B");
+        Check(NativeHttpProxy.Pending.IsEmpty, "Queued paragraph sent after switching to B");
+        a.Activate();
+        Reply(second, "Later");
+        Wait(() => !pane.IsTranslating || !NativeHttpProxy.Pending.IsEmpty, "Finish old batch after returning to A");
+        Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty && failed.Items.Count == 3,
+            "Old batch resumed after returning to A");
+        CheckDocument(a, originalA);
+        CheckDocument(b, originalB);
+
+        Field<Button>(pane, "_btnRetryFailed").PerformClick();
+        for (int i = 0; i < 3; i++) Reply(NextRequest(), "Fresh");
+        Wait(() => !pane.IsTranslating || !NativeHttpProxy.Pending.IsEmpty, "Retry all three paragraphs");
+        Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty && failed.Items.Count == 0, "Unexpected retry count");
+        string expected = originalA.Replace("Heading A", "Heading A\rFresh")
+            .Replace("Left A", "Left A\rFresh").Replace("Right A", "Right A\rFresh");
+        CheckDocument(a, expected);
+        CheckDocument(b, originalB);
+        a.Undo(1);
+        CheckDocument(a, originalA);
+        Console.WriteLine("[PASS] A-B-A: 2 initial requests, 0 late writes, 3 fresh retry requests and writes, one undo");
+    }
+
     private static void CheckPartialBatch(TranslatorPaneControl pane, dynamic a, dynamic b, string originalA, string originalB)
     {
         pane.TriggerTranslate(false);
@@ -308,6 +341,8 @@ public sealed class OfflineComSmoke
             var scan = (Payload)adapter.HandleSyncRpc("doc.scanUnits", new Payload { { "tables", false }, { "includeRuns", false } });
             var body = (List<Payload>)scan["units"];
             Check(body.Count == 1 && (string)body[0]["text"] == "Heading A", "Body scope included table cells");
+            using (var pane = CreatePane(adapter))
+                CheckQueuedSwitch(pane, a, b, originalA, originalB);
             using (var pane = CreatePane(adapter))
                 CheckPartialBatch(pane, a, b, originalA, originalB);
             using (var pane = CreatePane(adapter))

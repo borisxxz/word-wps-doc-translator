@@ -12,6 +12,10 @@ public sealed class WriteBackSmoke
     private string _text = "Original";
     public int CellStep;
     private int _writes;
+    public WriteBackSmoke UndoRecord { get { return this; } }
+    private int _started, _ended;
+    public void StartCustomRecord(string label) { _started++; }
+    public void EndCustomRecord() { _ended++; }
     private Action _onScan, _onSetRange;
     public string Text
     {
@@ -60,17 +64,41 @@ public sealed class WriteBackSmoke
         host.ActiveDocument = host.Documents = host.Selection = host.Paragraphs = host.Range = host.Duplicate = host;
         using (var adapter = new WordTranslateAdapter(host))
         {
+            adapter.HandleSyncRpc("doc.beginUndoGroup", null);
+            Scan(adapter);
+            if (host._started != 1 || host._ended != 0) throw new Exception("Scan closed an explicit undo group");
+            adapter.HandleSyncRpc("doc.endUndoGroup", null);
+            if (host._ended != 1) throw new Exception("Explicit undo group was not closed");
             host._onScan = () => host.ActiveDocument = new WriteBackSmoke();
             try { Scan(adapter); throw new Exception("Returned units after switching during scan"); }
             catch (InvalidOperationException ex) { if (!ex.Message.Contains("Active document changed")) throw; }
             host._onScan = null;
             host.ActiveDocument = host;
+            foreach (string reason in new[] { "close", "read-only", "no-active" })
+            {
+                string stale = Scan(adapter);
+                if (reason == "close") host.Count = 0;
+                if (reason == "read-only") host.ReadOnly = true;
+                if (reason == "no-active") host.ActiveDocument = null;
+                try { Scan(adapter); throw new Exception("Accepted rescan after " + reason); }
+                catch (InvalidOperationException) { }
+                host.Count = 1;
+                host.ReadOnly = false;
+                host.ActiveDocument = host;
+                var selected = (Payload)adapter.HandleSyncRpc("doc.selectUnit", new Payload { { "unitId", stale } });
+                if ((bool)selected["ok"] || host.Selected || Write(adapter, stale, "Old") || host._writes != 0)
+                    throw new Exception("Old paragraph survived rejected rescan after " + reason);
+            }
             string scanned = Scan(adapter);
             host.TrackRevisions = true;
             host._onSetRange = () => host.ActiveDocument = new WriteBackSmoke();
             try { Write(adapter, scanned, "Late"); throw new Exception("Switched during write preparation"); }
             catch (InvalidOperationException ex) { if (!ex.Message.Contains("Active document changed")) throw; }
             host.ActiveDocument = host;
+            host._onSetRange = () => host.ReadOnly = true;
+            try { Write(adapter, scanned, "Late"); throw new Exception("Wrote after document became read-only during SetRange"); }
+            catch (InvalidOperationException ex) { if (!ex.Message.Contains("Read-Only")) throw; }
+            host.ReadOnly = false;
             host._onSetRange = () => host._text = "Edited!!";
             try { Write(adapter, scanned, "Late"); throw new Exception("Overwrote text edited during write preparation"); }
             catch (InvalidOperationException ex) { if (!ex.Message.Contains("Source changed")) throw; }
@@ -111,6 +139,7 @@ public sealed class WriteBackSmoke
                     !host.ScreenUpdating || !host.TrackRevisions)
                     throw new Exception("Cell marker was not preserved, step " + step);
             }
+            if (host._started != host._ended) throw new Exception("Unbalanced undo records");
         }
         Console.WriteLine("[PASS] Simulated Word write-back protection");
     }

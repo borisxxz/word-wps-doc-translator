@@ -26,11 +26,12 @@ namespace DocTranslatorAddIn
     {
         // Deliberately ignore cancellation. Tests decide exactly when a stale reply arrives.
         public static readonly ConcurrentQueue<TaskCompletionSource<Payload>> Pending = new ConcurrentQueue<TaskCompletionSource<Payload>>();
-        public static Task<Payload> SendAsync(Payload request, CancellationToken token, int timeout)
+        public static async Task<Payload> SendAsync(Payload request, CancellationToken token, int timeout, Func<Action, Task> dispatch)
         {
             var reply = new TaskCompletionSource<Payload>();
-            Pending.Enqueue(reply);
-            return reply.Task;
+            if (dispatch == null) Pending.Enqueue(reply);
+            else await dispatch(() => Pending.Enqueue(reply)).ConfigureAwait(false);
+            return await reply.Task.ConfigureAwait(false);
         }
     }
 }
