@@ -2,7 +2,7 @@
 
 **发现写错文档、原文被替换或内容缺失时，先按 Esc 中止当前翻译，保留原文件和可用的备份。** 中止不会撤销已经写入的文字。确认当前文档和撤销菜单中的操作后再决定是否撤销。请勿在原件上反复尝试或覆盖保存。
 
-按最先出现的现象排查。Windows 安装包仅支持 **64 位 Windows 和 64 位 Word 或 WPS 文字**。macOS 和 Linux 使用[另一套 WPS 网页插件](wps-js-package.md)。
+按最先出现的现象排查。Windows 安装包仅支持 **64 位 Windows 和 64 位 Word 或 WPS 文字**。初次使用可以跟着[图文教程](quick-start.md)在[练习文档](examples/stargazing.docx)中操作。macOS 和 Linux 使用[另一套 WPS 网页插件](wps-js-package.md)。
 
 ## 安装包打不开或升级失败
 
@@ -25,7 +25,9 @@
 | Word 没有选项卡 | 打开「文件 → 选项 → 加载项」，在底部「管理」选择「COM 加载项」并点「转到」。查找「文档翻译 (Doc Translator)」，确认是否勾选。若 Word 提示该项已禁用或反复崩溃，先记录原因。[微软加载项说明](https://support.microsoft.com/zh-cn/office/add-ins/view-manage-and-install-add-ins-for-excel-powerpoint-and-word) |
 | WPS 文字没有选项卡 | 确认打开的是文字处理文档。在应用的加载项管理或信任中心查看第三方 COM 加载项是否受限。若受组织策略管理，请联系管理员。无需放开所有第三方插件。 |
 | 对应应用中完全找不到插件 | 检查是否使用安装时的 Windows 账户，以及安装时是否勾选了该应用。可在关闭两款应用后，用已核对的安装包重新选择集成项。 |
-| 有选项卡，但提示 Rust 核心加载失败 | 点击「文档翻译 → 翻译面板」。在安装目录中核对 `DocTranslatorAddIn.dll` 和 `native\x64\doc_translator_core.dll` 是否存在。若缺失，用完整安装包修复。若存在，请记下 `Win32 error` 编号。不要单独下载 DLL。 |
+| 有选项卡，但提示 Rust 核心加载失败 | 点击「文档翻译 → 翻译面板」。记下 `Win32 error` 编号，按下方步骤检查安装文件。 |
+
+**检查安装文件**时，在安装目录中核对 `DocTranslatorAddIn.dll` 和 `native\x64\doc_translator_core.dll` 是否存在。若文件缺失，请用完整安装包修复。不要单独下载 DLL。
 
 ## 已打开面板，翻译失败或没有译文
 
