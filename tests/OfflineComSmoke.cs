@@ -5,15 +5,14 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using DocTranslatorAddIn;
 using Payload = System.Collections.Generic.Dictionary<string, object>;
 
-// Only intercept the timing of two calls. Documents, selections, ranges, tables
-// and undo records are real COM objects in a new hidden automation instance.
+// Intercept the timing of two calls. The host mode supplies real COM objects,
+// the queue self-test uses the same batch assertions with in-memory tables.
 public sealed class OfflineComSmoke
 {
     private readonly dynamic app;
@@ -46,9 +45,6 @@ public sealed class OfflineComSmoke
     }
     private OfflineComSmoke(object application) { app = application; }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
-
     private static void Check(bool ok, string reason)
     {
         if (!ok) throw new InvalidOperationException(reason);
@@ -57,7 +53,75 @@ public sealed class OfflineComSmoke
     [STAThread]
     public static int Main(string[] args)
     {
-        bool word = String.Equals(args[0], "Word", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            Check((args.Length == 1 || args.Length == 2) &&
+                (args[0] == "Word" || args[0] == "WPS" || args[0] == "--self-test" || args[0] == "--queue-test"),
+                "Specify Word, WPS, --self-test or --queue-test.");
+            if (args.Length == 1) return OfflineDesktop.Launch(args[0]);
+            IntPtr desktop = OfflineDesktop.InitializeChild(args[1]);
+            if (args[0] == "Word" || args[0] == "WPS") RunHost(args[0], desktop);
+            else
+            {
+                using (var window = new Form())
+                using (var current = Process.GetCurrentProcess())
+                {
+                    Check(OfflineDesktop.Owner(desktop, window.Handle) == current.Id && !window.Visible,
+                        "Wrong owner of the private test window.");
+                    OfflineDesktop.CheckHost(current.Id);
+                }
+                var result = (Payload)RustCoreBridge.Invoke("should_skip", new Payload { { "text", "Synthetic input" }, { "targetLang", "zh-CN" } });
+                Check(!Convert.ToBoolean(result["skip"]), "Unexpected Rust result");
+                Console.WriteLine("[PASS] Private STA desktop, window ownership and Rust core ({0}), no Office host",
+                    Environment.Is64BitProcess ? "x64" : "x86");
+                if (args[0] == "--queue-test") RunWithMessages(CheckOfflineQueue);
+            }
+            return 0;
+        }
+        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+
+    private static void RunWithMessages(Action run)
+    {
+        // All pane callbacks, COM access and assertions stay on the same STA.
+        Control.CheckForIllegalCrossThreadCalls = true;
+        Exception failed = null;
+        using (var dispatcher = new Control())
+        {
+            dispatcher.CreateControl();
+            dispatcher.BeginInvoke(new Action(() =>
+            {
+                try { run(); }
+                catch (Exception ex) { failed = ex; }
+                finally { Application.ExitThread(); }
+            }));
+            Application.Run();
+        }
+        if (failed != null) throw new InvalidOperationException("Pane smoke failed", failed);
+    }
+
+    private static void CheckOfflineQueue()
+    {
+        OfflineBatchSmoke.RunChecks();
+        Console.WriteLine("[SIMULATED] Replaying the host batch cases with in-memory tables");
+        var host = new OfflineTableHost();
+        var a = new OfflineTableHost.Document(host, "A");
+        var b = new OfflineTableHost.Document(host, "B");
+        a.Activate();
+        var runner = new OfflineComSmoke(host);
+        using (var adapter = new WordTranslateAdapter(runner))
+            runner.CheckBatchCases(adapter, a, b, a.Text, b.Text);
+        runner.CheckReopen(a, b, () =>
+        {
+            var reopened = new OfflineTableHost.Document(host, "B");
+            reopened.Activate();
+            return reopened;
+        });
+    }
+
+    private static void RunHost(string kind, IntPtr desktop)
+    {
+        bool word = kind == "Word";
         string name = word ? "WINWORD" : "wps";
         string progId = word ? "Word.Application" : "KWPS.Application";
         var prior = Process.GetProcessesByName(name).Select(p => p.Id).ToArray();
@@ -67,26 +131,40 @@ public sealed class OfflineComSmoke
         try
         {
             app = Activator.CreateInstance(Type.GetTypeFromProgID(progId, true));
+            // Existing Office command lines can contain private file names.
+            // Ask for command lines only for newly created candidate processes.
+            var candidates = Process.GetProcessesByName(name).Select(p => p.Id).Except(prior).ToArray();
+            Check(candidates.Length != 0, "No new Office process was created.");
+            string filter = string.Join(" OR ", candidates.Select(id => "ProcessId=" + id));
             var fresh = new HashSet<int>();
-            using (var processes = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='" + name + ".exe'"))
+            using (var processes = new ManagementObjectSearcher("SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='" +
+                name + ".exe' AND (" + filter + ")"))
             foreach (var p in processes.Get())
             {
                 int id = Convert.ToInt32(p["ProcessId"]);
-                if (!prior.Contains(id) && Convert.ToString(p["CommandLine"]).IndexOf("/Automation", StringComparison.OrdinalIgnoreCase) >= 0)
+                if (Convert.ToString(p["CommandLine"]).IndexOf("/Automation", StringComparison.OrdinalIgnoreCase) >= 0)
                     fresh.Add(id);
             }
             Check(fresh.Count != 0 && !app.Visible && app.Documents.Count == 0 && app.Windows.Count == 0,
                 "Could not verify a new, hidden, empty automation instance");
-            foreach (string side in new[] { "A", "B" })
+            string hostVersion = null;
+            Action checkWindow = () =>
             {
-                var dir = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, args[0], side));
-                var path = Path.Combine(dir.FullName, "fixture.docx");
-                dynamic doc = app.Documents.Add();
-                docs.Add(doc);
-                int pid;
-                GetWindowThreadProcessId(new IntPtr((int)app.ActiveWindow.Hwnd), out pid);
+                int pid = OfflineDesktop.Owner(desktop, new IntPtr((int)app.ActiveWindow.Hwnd));
                 Check(fresh.Contains(pid) && !app.Visible && app.Documents.Count == docs.Count, "Unexpected host window or document");
                 owned = true;
+                string version = OfflineDesktop.CheckHost(pid);
+                Check(hostVersion == null || hostVersion == version, "Unexpected host version change.");
+                hostVersion = version;
+            };
+            foreach (string side in new[] { "A", "B" })
+            {
+                var dir = Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, kind, side));
+                var path = Path.Combine(dir.FullName, "fixture.docx");
+                Check(!File.Exists(path), "Fixture already exists.");
+                dynamic doc = app.Documents.Add();
+                docs.Add(doc);
+                checkWindow();
                 app.DisplayAlerts = 0;
                 doc.Range().Text = "Heading " + side + "\r";
                 int pos = doc.Content.End - 1;
@@ -97,25 +175,30 @@ public sealed class OfflineComSmoke
                 Check(String.Equals(doc.FullName, path, StringComparison.OrdinalIgnoreCase), "Unexpected fixture path");
                 doc.TrackRevisions = true;
             }
-            Console.WriteLine("[{0} {1}] Two isolated fixture.docx documents", args[0], app.Version);
-            // Keep a real STA message loop alive across all asynchronous replies.
-            Control.CheckForIllegalCrossThreadCalls = true;
-            Exception failed = null;
-            using (var dispatcher = new Control())
+            Console.WriteLine("[{0} {1}, COM {2}] New hidden instance on private desktop", kind, hostVersion, app.Version);
+            RunWithMessages(() =>
             {
-                dispatcher.CreateControl();
-                dispatcher.BeginInvoke(new Action(() =>
+                var runner = new OfflineComSmoke((object)app);
+                runner.Exercise(docs[0], docs[1]);
+                runner.CheckReopen(docs[0], docs[1], () =>
                 {
-                    try { new OfflineComSmoke((object)app).Exercise(docs[0], docs[1]); }
-                    catch (Exception ex) { failed = ex; }
-                    finally { Application.ExitThread(); }
-                }));
-                Application.Run();
-            }
-            if (failed != null) throw new InvalidOperationException("Pane smoke failed", failed);
-            return 0;
+                    string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, kind, "B", "fixture.docx");
+                    dynamic previous = docs[1];
+                    Check(File.Exists(path) && String.Equals(previous.FullName, path, StringComparison.OrdinalIgnoreCase),
+                        "Unexpected document before reopening B");
+                    previous.Close(0);
+                    docs.RemoveAt(1);
+                    checkWindow();
+                    object miss = Type.Missing;
+                    // No recent-file entry and no visible window.
+                    dynamic reopened = app.Documents.Open(path, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
+                    docs.Add(reopened);
+                    reopened.Activate();
+                    checkWindow();
+                    return reopened;
+                });
+            });
         }
-        catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
         finally
         {
             foreach (dynamic doc in docs) doc.Close(0);
@@ -145,6 +228,7 @@ public sealed class OfflineComSmoke
         var pane = new TranslatorPaneControl { Size = new System.Drawing.Size(490, 760) };
         pane.CreateControl();
         pane.AttachAdapter(adapter);
+        Field<CheckBox>(pane, "_chkAutoCopy").Checked = false;
         return pane;
     }
 
@@ -214,6 +298,16 @@ public sealed class OfflineComSmoke
         }
     }
 
+    private void CheckBatchCases(WordTranslateAdapter adapter, dynamic a, dynamic b, string originalA, string originalB)
+    {
+        using (var pane = CreatePane(adapter))
+            CheckQueuedSwitch(pane, a, b, originalA, originalB);
+        CheckOverlappingPanes(adapter, a, b, originalA, originalB, true);
+        CheckOverlappingPanes(adapter, a, b, originalA, originalB, false);
+        using (var pane = CreatePane(adapter))
+            CheckPartialBatch(pane, a, b, originalA, originalB);
+    }
+
     private static void CheckQueuedSwitch(TranslatorPaneControl pane, dynamic a, dynamic b, string originalA, string originalB)
     {
         // Two outstanding requests leave one paragraph waiting for a slot.
@@ -245,6 +339,63 @@ public sealed class OfflineComSmoke
         a.Undo(1);
         CheckDocument(a, originalA);
         Console.WriteLine("[PASS] A-B-A: 2 initial requests, 0 late writes, 3 fresh retry requests and writes, one undo");
+    }
+
+    private void CheckOverlappingPanes(WordTranslateAdapter adapter, dynamic a, dynamic b,
+        string originalA, string originalB, bool oldFirst)
+    {
+        using (var old = CreatePane(adapter))
+        using (var current = CreatePane(adapter))
+        {
+            a.Activate();
+            a.Tables.Item(1).Cell(1, 2).Range.Select();
+            old.TriggerTranslate(true);
+            var late = NextRequest();
+
+            b.Activate();
+            Field<CheckBox>(current, "_chkBody").Checked = false;
+            Field<CheckBox>(current, "_chkTables").Checked = true;
+            current.TriggerTranslate(false);
+            var first = NextRequest();
+            var second = NextRequest();
+            Reply(first, "Fresh");
+            Wait(() => b.Range().Text.Contains("\rFresh"), "First B write");
+            string partial = b.Range().Text;
+            Check(partial == originalB.Replace("Left B", "Left B\rFresh") ||
+                partial == originalB.Replace("Right B", "Right B\rFresh"), "Expected exactly one translated B cell");
+
+            // Make a premature EndCustomRecord observable by completing the
+            // old pane between two real writes, then checking a single Undo.
+            if (oldFirst)
+            {
+                Reply(late, "Late");
+                Wait(() => !old.IsTranslating, "Finish A between B writes");
+                CheckDocument(a, originalA);
+                CheckDocument(b, partial);
+                Check(app.ActiveDocument.FullName == b.FullName, "A took focus from B");
+            }
+            Reply(second, "Fresh");
+            Wait(() => !current.IsTranslating, "Finish B");
+            if (!oldFirst)
+            {
+                a.Activate();
+                Reply(late, "Late");
+                Wait(() => !old.IsTranslating, "Reject obsolete A response after B");
+                Check(app.ActiveDocument.FullName == a.FullName, "Unexpected window after returning to A");
+                b.Activate();
+            }
+            Check(NativeHttpProxy.Pending.IsEmpty && Field<ListBox>(old, "_lstFailed").Items.Count == 1 &&
+                Field<ListBox>(current, "_lstFailed").Items.Count == 0, "Unexpected request or failure count");
+            Check(app.UndoRecord.CustomRecordLevel == 0, "Leaked undo record after overlapping panes");
+            CheckDocument(a, originalA);
+            CheckDocument(b, originalB.Replace("Left B", "Left B\rFresh").Replace("Right B", "Right B\rFresh"));
+            b.Undo(1);
+            CheckDocument(b, originalB);
+            CheckDocument(a, originalA);
+            a.Activate();
+            Console.WriteLine("[PASS] Overlapping panes, {0} finishes first: A writes=0, B writes=2, one B undo",
+                oldFirst ? "A" : "B");
+        }
     }
 
     private static void CheckPartialBatch(TranslatorPaneControl pane, dynamic a, dynamic b, string originalA, string originalB)
@@ -283,6 +434,58 @@ public sealed class OfflineComSmoke
         Console.WriteLine("[PASS] Existing revision preserved across table edit and undo");
     }
 
+    private void CheckBlockedRetry(TranslatorPaneControl pane, int expectedFailures)
+    {
+        var failed = Field<ListBox>(pane, "_lstFailed");
+        Check(failed.Items.Count == expectedFailures, "Unexpected failed paragraph count");
+        int start = app.Selection.Start, end = app.Selection.End;
+        failed.SelectedIndex = 0;
+        Check(app.Selection.Start == start && app.Selection.End == end, "Located a paragraph in the wrong document");
+        Check(failed.SelectedIndex == -1, "Blocked location cannot be selected again");
+        Check(Field<Label>(pane, "_lblStatus").Text.Contains("原文档"), "Expected location error");
+        var retry = Field<Button>(pane, "_btnRetryFailed");
+        Check(retry.CanSelect, "Missing retry button");
+        retry.PerformClick();
+        Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty, "Retried from the wrong document");
+    }
+
+    private void CheckReopen(dynamic a, dynamic b, Func<object> reopen)
+    {
+        string originalA = a.Range().Text, originalB = b.Range().Text, path = b.FullName;
+        int revisions = a.Revisions.Count;
+        bool updating = app.ScreenUpdating;
+        using (var adapter = new WordTranslateAdapter(this))
+        using (var pane = CreatePane(adapter))
+        {
+            b.Activate();
+            Field<NumericUpDown>(pane, "_numConcurrency").Value = 1;
+            pane.TriggerTranslate(false);
+            var late = NextRequest();
+            dynamic current = reopen();
+            Check(current.FullName == path && app.ActiveDocument.FullName == path, "Reopened B is not active at the same path");
+            current.TrackRevisions = true;
+            CheckDocument(current, originalB);
+            Reply(late, "Late");
+            Wait(() => !pane.IsTranslating || !NativeHttpProxy.Pending.IsEmpty, "Reject old batch in reopened B");
+            Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty, "Another request sent after reopening B");
+            CheckBlockedRetry(pane, 3);
+            CheckDocument(current, originalB);
+
+            current.Tables.Item(1).Cell(1, 2).Range.Select();
+            pane.TriggerTranslate(true);
+            Reply(NextRequest(), "Fresh");
+            Wait(() => !pane.IsTranslating || !NativeHttpProxy.Pending.IsEmpty, "Translate new selection in reopened B");
+            Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty && Field<ListBox>(pane, "_lstFailed").Items.Count == 0,
+                "Unexpected request or failure after rescanning B");
+            CheckDocument(current, originalB.Replace("Right B", "Right B\rFresh"));
+            current.Undo(1);
+            CheckDocument(current, originalB);
+            Check(a.Range().Text == originalA && a.TrackRevisions && a.Revisions.Count == revisions, "A changed when reopening B");
+            Check(app.ScreenUpdating == updating && app.UndoRecord.CustomRecordLevel == 0, "Leaked host state after reopening B");
+            Console.WriteLine("[PASS] Same-path reopen: 1 old request, 0 writes, locate and retry blocked, 1 fresh write, one undo");
+        }
+    }
+
     private void Exercise(dynamic a, dynamic b)
     {
         string originalA = a.Range().Text, originalB = b.Range().Text;
@@ -313,19 +516,7 @@ public sealed class OfflineComSmoke
                 Check(app.ScreenUpdating == updating, "ScreenUpdating was not restored");
                 Check(app.UndoRecord.CustomRecordLevel == 0, "Leaked undo record");
                 if (!cancel && phase != "scan")
-                {
-                    var failed = Field<ListBox>(pane, "_lstFailed");
-                    Check(failed.Items.Count == 1, "Expected one failed paragraph");
-                    int start = app.Selection.Start, end = app.Selection.End;
-                    failed.SelectedIndex = 0;
-                    Check(app.Selection.Start == start && app.Selection.End == end, "Located a paragraph in the wrong document");
-                    Check(failed.SelectedIndex == -1, "Blocked location cannot be selected again");
-                    Check(Field<Label>(pane, "_lblStatus").Text.Contains("原文档"), "Expected location error");
-                    var retry = Field<Button>(pane, "_btnRetryFailed");
-                    Check(retry.CanSelect, "Missing retry button");
-                    retry.PerformClick();
-                    Check(!pane.IsTranslating && NativeHttpProxy.Pending.IsEmpty, "Retried from the wrong document");
-                }
+                    CheckBlockedRetry(pane, 1);
                 Check(app.ActiveDocument.FullName == (cancel ? a.FullName : b.FullName), "Unexpected active document");
                 Console.WriteLine("[PASS] {0} during {1}, active={2}, writes=0", cancel ? "abort" : "switch", phase, cancel ? "A" : "B");
                 if (!cancel && phase != "scan")
@@ -341,10 +532,7 @@ public sealed class OfflineComSmoke
             var scan = (Payload)adapter.HandleSyncRpc("doc.scanUnits", new Payload { { "tables", false }, { "includeRuns", false } });
             var body = (List<Payload>)scan["units"];
             Check(body.Count == 1 && (string)body[0]["text"] == "Heading A", "Body scope included table cells");
-            using (var pane = CreatePane(adapter))
-                CheckQueuedSwitch(pane, a, b, originalA, originalB);
-            using (var pane = CreatePane(adapter))
-                CheckPartialBatch(pane, a, b, originalA, originalB);
+            CheckBatchCases(adapter, a, b, originalA, originalB);
             using (var pane = CreatePane(adapter))
             {
                 CheckTabOrder(pane);

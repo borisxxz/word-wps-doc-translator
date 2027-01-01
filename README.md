@@ -141,7 +141,9 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 .\tests\native-arch-smoke.ps1 -RequireX86
 ```
 
-**隔离环境中的离线实测**需要 Windows 和相应的桌面宿主。构建后，脚本会单独编译测试程序，使用实际的 WinForms 面板代码和本机 Rust 核心，用内存替换配置、日志和翻译服务。脚本核对新建的隐藏实例及窗口所属进程，在两个临时目录中创建同名的两列表格文档，检查切换、中止、失败段定位、划词助手、修订和单次撤销。测试无需注册插件。
+**Windows 离线验收包**可带到另一台电脑。双架构构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
+
+**Windows 实机验收**请使用断网的临时测试账户。以下命令会在私有桌面启动新建的隐藏实例，核对宿主位数和窗口归属，使用两份同名的合成文档检查切换、中止、手动重试、多窗格撤销和修订。测试无需注册插件，配置、日志和翻译服务均在内存中模拟。
 
 ```powershell
 .\tests\offline-com-smoke.ps1 -HostApp Word

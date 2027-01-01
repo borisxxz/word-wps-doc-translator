@@ -5,7 +5,7 @@
 
 $ErrorActionPreference = "Stop"
 $dllPath = Join-Path $BinDir "DocTranslatorAddIn.dll"
-if (-not (Test-Path $dllPath)) { throw "Missing managed DLL: $dllPath" }
+if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing managed DLL: $dllPath" }
 
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $tmp = Join-Path $tempRoot ("dt_arch_smoke_" + [Guid]::NewGuid().ToString("N"))
@@ -50,16 +50,8 @@ public static class ArchSmoke
 '@
     [IO.File]::WriteAllText($csPath, $code, [Text.Encoding]::UTF8)
 
-    Copy-Item $dllPath $tmp -Force
-    Copy-Item -Recurse -Force (Join-Path $BinDir "native") (Join-Path $tmp "native")
-
-    # Compile a separate pane executable so provider calls, profiles and logs
-    # are always in memory. The DLL smoke above still uses the shipped assembly.
-    $root = Split-Path -Parent $PSScriptRoot
-    $paneSources = @("OfficeComInterop", "RibbonIcons", "RustCoreBridge", "TranslatorPaneControl", "WordTranslateAdapter") |
-        ForEach-Object { Join-Path $root "win-com\$_.cs" }
-    $paneSources += Join-Path $PSScriptRoot "OfflineServices.cs"
-    $paneSources += Join-Path $PSScriptRoot "OfflineBatchSmoke.cs"
+    Copy-Item -LiteralPath $dllPath -Destination $tmp
+    Copy-Item -Recurse -LiteralPath (Join-Path $BinDir "native") -Destination (Join-Path $tmp "native")
 
     $archs = @(
         @{ Name = "x64"; Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\doc_translator_core.dll"); Required = $true },
@@ -67,7 +59,7 @@ public static class ArchSmoke
     )
 
     foreach ($a in $archs) {
-        if (-not (Test-Path $a.Native)) {
+        if (-not (Test-Path -LiteralPath $a.Native)) {
             if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
             Write-Host "[SKIP] $($a.Name) native DLL not present."
             continue
@@ -78,11 +70,8 @@ public static class ArchSmoke
         if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
-        $pane = Join-Path $tmp "batch_$($a.Name).exe"
-        & $a.Csc /nologo /platform:$($a.Platform) /codepage:65001 "/out:$pane" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll $paneSources
-        if ($LASTEXITCODE -ne 0) { throw "Offline batch compilation failed for $($a.Name)" }
-        & $pane
-        if ($LASTEXITCODE -ne 0) { throw "Offline batch smoke failed for $($a.Name)" }
+        # Exercise the same isolated, provider-free runner as the portable kit.
+        & (Join-Path $PSScriptRoot "offline-com-smoke.ps1") -SelfTest -IncludeQueue -Platform $a.Name -BinDir $tmp
     }
 } finally {
     $target = [IO.Path]::GetFullPath($tmp)

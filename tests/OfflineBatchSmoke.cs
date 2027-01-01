@@ -108,7 +108,7 @@ public sealed class OfflineBatchSmoke : IDisposable
     {
         public bool ShowHidden;
         public int Count { get { return 0; } }
-        public void Add(string name, TextRange range) { }
+        public void Add(string name, object range) { }
     }
 
     public sealed class TextRange
@@ -336,13 +336,15 @@ public sealed class OfflineBatchSmoke : IDisposable
             }
             var first = host.Next(() => other.IsTranslating);
             var second = host.Next(() => other.IsTranslating);
+            Reply(first, "First");
+            Wait(() => host._b.Writes.Count == 1 || !other.IsTranslating, "Waiting for first B write");
+            Check(host._b.Writes.Count == 1, "First B write failed");
             if (order != PaneOrder.NewFinishesFirst)
             {
                 if (old != null) Reply(old, "Late");
                 Wait(() => !host._pane.IsTranslating, "Waiting for first pane");
                 Check(host._started == records && host._ended == records - 1, "Old pane ended the active pane's undo record");
             }
-            Reply(first, "First");
             Reply(second, "Second");
             Wait(() => !other.IsTranslating, "Waiting for second pane");
             if (order == PaneOrder.NewFinishesFirst)
@@ -385,7 +387,7 @@ public sealed class OfflineBatchSmoke : IDisposable
         }
     }
 
-    private static void Run()
+    internal static void RunChecks()
     {
         CheckWithoutDocument();
         foreach (PaneOrder order in Enum.GetValues(typeof(PaneOrder))) CheckSharedAdapter(order);
@@ -447,26 +449,5 @@ public sealed class OfflineBatchSmoke : IDisposable
             else Reply(host.Next(), "Retried");
             host.Finished("429 retry in " + (switched ? "B" : "A"), switched ? 1 : 0, switched ? 0 : 1);
         }
-    }
-
-    [STAThread]
-    public static int Main()
-    {
-        Control.CheckForIllegalCrossThreadCalls = true;
-        Exception failed = null;
-        using (var dispatcher = new Control())
-        {
-            dispatcher.CreateControl();
-            dispatcher.BeginInvoke(new Action(() =>
-            {
-                try { Run(); }
-                catch (Exception ex) { failed = ex; }
-                finally { Application.ExitThread(); }
-            }));
-            Application.Run();
-        }
-        if (failed == null) return 0;
-        Console.Error.WriteLine(failed);
-        return 1;
     }
 }
