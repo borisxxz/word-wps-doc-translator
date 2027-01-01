@@ -51,14 +51,14 @@ function Get-OfficePlatform([string]$Kind) {
     $key = "HKEY_CLASSES_ROOT\CLSID\{$($type.GUID)}\LocalServer32"
     $server = [Microsoft.Win32.Registry]::GetValue($key, "", "")
     if ($server -notmatch '^\s*"?([^"]+?\.exe)"?(?:\s|$)' -or !(Test-Path -LiteralPath $Matches[1] -PathType Leaf)) {
-        throw "Cannot resolve $progId. Specify -Platform x64 or x86 for the installed host."
+        throw "Cannot resolve $progId. Check that 64-bit Word or WPS is installed."
     }
     Get-SmokePlatform $Matches[1]
 }
 
 function Get-SmokeCore([string]$Arch) {
     $dll = Join-Path $BinDir "native\$Arch\doc_translator_core.dll"
-    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing $Arch core. Build with -RequireX86 or extract the complete kit." }
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Missing $Arch core. Run build.ps1 or extract the complete kit." }
     if ((Get-SmokePlatform $dll) -ne $Arch) { throw "Expected a $Arch Rust core." }
     return $dll
 }
@@ -73,7 +73,7 @@ if ($PSCmdlet.ParameterSetName -eq "Bundle") {
         "tests/offline-com-smoke.ps1" = $PSCommandPath
     }
     foreach ($relative in $sourceNames) { $files[$relative] = Join-Path $root $relative }
-    foreach ($arch in "x64", "x86") { $files["dist/win-com/native/$arch/doc_translator_core.dll"] = Get-SmokeCore $arch }
+    $files["dist/win-com/native/x64/doc_translator_core.dll"] = Get-SmokeCore "x64"
     $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Bundle)
     $buffer = [IO.MemoryStream]::new()
     try {
@@ -96,16 +96,19 @@ if ($PSCmdlet.ParameterSetName -eq "Bundle") {
 
 $jobs = @()
 if ($PSCmdlet.ParameterSetName -eq "SelfTest") {
-    $archs = if ($Platform) { $Platform } elseif ([Environment]::Is64BitOperatingSystem) { "x64", "x86" } else { "x86" }
+    $arch = if ($Platform) { $Platform } else { "x64" }
     $mode = if ($IncludeQueue) { "--queue-test" } else { "--self-test" }
-    foreach ($arch in $archs) { $jobs += @{ Kind = $mode; Arch = $arch } }
+    $jobs += @{ Kind = $mode; Arch = $arch }
 } else {
     if ($ExportOnly -and !$PSBoundParameters.ContainsKey("HostApp")) {
         throw "ExportOnly starts Office. Specify -HostApp Word, WPS or Both."
     }
     foreach ($kind in "Word", "WPS") {
         if ($HostApp -ne "Both" -and $HostApp -ne $kind) { continue }
-        $arch = if ($Platform) { $Platform } else { Get-OfficePlatform $kind }
+        $arch = Get-OfficePlatform $kind
+        if ($arch -ne "x64" -or ($Platform -and $Platform -ne $arch)) {
+            throw "Only 64-bit $kind is supported. No Office host was started."
+        }
         $mode = if ($ExportOnly) { "$kind-export" } else { $kind }
         $jobs += @{ Kind = $mode; Arch = $arch }
     }

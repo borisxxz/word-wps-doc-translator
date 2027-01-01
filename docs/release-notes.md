@@ -4,6 +4,8 @@
 
 以下为主分支相对 [v1.2.0](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.2.0) 的变化。正式安装包仍以 [Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest) 为准。
 
+**Windows 版仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。** 安装前请确认应用本身的位数。旧版本安装包上的架构标注只适用于对应版本。
+
 ### 翻译过程中切换文档
 
 - 翻译、重试、定位、划词、还原、视图和导出会核对发起操作的文档。遇到同名文件、原路径关闭后重开或无法确认原窗口时，停止旧操作，避免修改另一份文档。
@@ -27,4 +29,4 @@
 - Windows 安装向导、应用列表和文件属性使用同一构建版本。主分支 CI 的预览安装包带有 `-ci.` 标记。正式版和候选版从各自的构建参数取得版本。
 - macOS 和 Linux 可直接从源码安装，也可生成[独立的 WPS 网页插件 ZIP](wps-js-package.md)。脚本按插件名称、版本和类型更新登记，保留其他插件及额外文件。配置异常时会停止，避免重建已有的 `publish.xml`。
 - [Windows 验收包](windows-com-smoke.md) 可在独立账户中用合成 DOCX 检查视图、撤销和导出后重开。[WPS JSAPI 验收包](wps-jsapi-smoke.md) 可在 macOS、Linux 的独立账户检查切换文档与迟到写入。
-- 自动化回归覆盖 Windows 双架构和 macOS、Linux 上的模拟 JSAPI 宿主。32 位 Office 与 macOS WPS 文字仍需分别在实际安装的环境验收。详见[宿主测试](host-tests.md)。
+- Windows 安装包和离线验收包仅包含 x64 Rust 核心。自动化回归覆盖 Windows x64 和 macOS、Linux 上的模拟 JSAPI 宿主。macOS WPS 文字仍需实机验收。详见[宿主测试](host-tests.md)。

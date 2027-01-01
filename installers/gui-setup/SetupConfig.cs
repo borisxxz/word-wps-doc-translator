@@ -15,6 +15,8 @@ namespace PluginSetup
         public const string NameEn = "Doc Translator (Word / WPS)";
         public const string ShortTitleZh = "文档翻译";
         public const string ShortTitleEn = "Doc Translator";
+        public const string RequirementsZh = "仅支持 64 位 Windows 和 64 位 Word 或 WPS，不支持 32 位。";
+        public const string RequirementsEn = "64-bit Windows and 64-bit Word or WPS only. No 32-bit support.";
         public const string RibbonTabZh = "文档翻译";
         public const string RibbonTabEn = "Doc Translator";
 
@@ -42,17 +44,17 @@ namespace PluginSetup
         public static readonly Color BrandSoftBorder = Color.FromArgb(167, 243, 208);
 
         public static readonly string[] HighlightsZh = {
-            "• 默认内置微软翻译（免 Key 开箱即用），同时支持 13 种主流机翻与大模型 API",
+            "• 内置免密钥微软翻译，支持 13 种机器翻译与大模型 API",
             "• 支持保存多个自定义命名引擎，API 密钥经 Windows DPAPI 本机加密存储",
-            "• 逐段双语插入原段下方，保留加粗/颜色/字号与全引擎术语表，支持 64/32 位",
-            "• 支持双语/仅原文/仅译文无损视图切换、净本导出与一键还原（单步 Ctrl+Z 撤销）"
+            "• 在原文下方逐段插入译文，保留加粗、颜色和字号，支持全引擎术语表",
+            "• 切换双语、仅原文或仅译文视图，导出副本或一键还原，支持 Ctrl+Z 撤销"
         };
 
         public static readonly string[] HighlightsEn = {
-            "• Built-in Microsoft Free (no key) + 12 Machine Translation & LLM APIs (OpenAI/Claude/Gemini/Ollama)",
-            "• Save multiple custom-named engines with local Windows DPAPI encrypted credentials",
-            "• Paragraph-below bilingual translation preserving inline styles, with universal glossary",
-            "• Bilingual/Source/Target views, clean copy export, and one-click lossless restore"
+            "• Free Microsoft translation with no key, plus 12 translation and AI APIs",
+            "• Save named profiles. Windows DPAPI protects API keys locally.",
+            "• Add translations below the original with inline styles and a glossary",
+            "• Switch views, export a copy or restore the original with one click"
         };
 
         public static void DrawBrandEmblem(Graphics g, float x, float y, float size)

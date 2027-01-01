@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-0f766e.svg)](LICENSE)
 [![CI](https://github.com/borisxxz/word-wps-doc-translator/actions/workflows/ci.yml/badge.svg)](https://github.com/borisxxz/word-wps-doc-translator/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/borisxxz/word-wps-doc-translator?color=0f766e)](https://github.com/borisxxz/word-wps-doc-translator/releases/latest)
-[![Platform](https://img.shields.io/badge/Host-Word%20%7C%20WPS%20(x64%20%2B%20x86)-0f766e.svg)](#安装与使用--quick-install)
+[![Windows x64 · Word / WPS x64](https://img.shields.io/badge/Windows_x64-Word_x64_%7C_WPS_x64-0f766e.svg)](#安装与使用--quick-install)
 [![Core](https://img.shields.io/badge/Core-Rust%20%2B%20WinForms%20(Zero%20Browser)-orange.svg)](#技术架构--architecture)
 
 一款免费开源、免登录、**零浏览器内核（无 WebView2 / Electron）** 的 **Microsoft Word & WPS 文字** 内部逐段双语翻译插件。默认内置 **微软翻译免 Key 开箱即用**，同时彻底开放接入 **13 种主流机器翻译与大模型 API**，支持自由保存任意多个自定义命名引擎。
@@ -20,13 +20,13 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ![主分支 WPS JS 面板（离线演示）](docs/screenshots/05-wps-preview.png)
 
-下图展示此前发布版的 Windows 界面，安装包更新前仍沿用该布局。
+下方的 Windows 插件面板来自此前发布版，安装向导来自当前 x64 候选版。
 
 | 文档翻译主面板（免 Key 微软翻译 + 视图切换） | 我的引擎配置（自由命名 + 13 种机翻/大模型） |
 | :---: | :---: |
 | ![文档翻译主面板](docs/screenshots/01-translate-home.png) | ![引擎配置面板](docs/screenshots/02-engines-custom.png) |
 
-| 自定义系统提示词 & 全引擎专业术语表 | 正规 Windows GUI 安装向导（x64 + x86 通用） |
+| 自定义系统提示词 & 全引擎专业术语表 | Windows x64 安装向导 |
 | :---: | :---: |
 | ![术语表与提示词](docs/screenshots/03-glossary-prompt.png) | ![Windows GUI 安装向导](docs/screenshots/04-setup-wizard.png) |
 
@@ -34,8 +34,13 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ## 安装与使用 / Quick Install
 
-### Windows（Word + WPS 64/32 位通用，推荐下载 GUI 安装包）
-1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)）下载最新版 **`WordDocTranslator-Setup-v1.2.0.exe`**（内置 **x64 + x86** 双架构 Rust 原生核心，自动适配 64 位与 32 位 Word / WPS）。
+### Windows（x64）
+
+**仅支持 64 位 Windows 上的 64 位 Microsoft Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。** 即使 Windows 是 64 位，也请在 Word 或 WPS 的「关于」页面确认应用本身的位数。
+
+Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
+
+1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-doc-translator/-/releases)，下载对应版本的 `WordDocTranslator-Setup-v*.exe`。
 2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
 3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「文档翻译 / Doc Translator」** 选项卡。
 4. 默认已内置 **微软翻译（免费免 Key）**，打开文档即可直接点击翻译；如需切换其他机翻或大模型，前往 **「引擎配置」** 填写密钥并保存。
@@ -90,7 +95,7 @@ bash installers/install-wps-js.sh
 | 层级 | 技术栈 | 说明 |
 |---|---|---|
 | 核心预处理与协议引擎 | Rust (`rust-core/`) | 编译为原生 `doc_translator_core.dll`，负责样式标签、术语表、签名算法、智能跳过与分块 |
-| Windows 宿主插件 | C# / .NET Framework 4.x WinForms COM (`win-com/`) | 零 WebView2 进程、原生 DPAPI 加密、原生 HTTP 客户端、32 位透明 Ribbon 图标 |
+| Windows 宿主插件 | C# / .NET Framework 4.x WinForms COM (`win-com/`) | 零 WebView2 进程、原生 DPAPI 加密、原生 HTTP 客户端、透明背景的功能区图标 |
 | macOS / Linux | 零框架原生 JS + WPS JSAPI + `proxy.mjs` (`wps-js/`, `core/`) | 4 标签界面与 Windows 版完全对齐，零外部 npm 依赖 |
 | Windows 安装程序 | 单文件自解压 GUI 向导 (`installers/gui-setup/`) | Per-Monitor V2 DPI、自动检测宿主、幂等 `AddinsWL` 写入、标准 Windows 卸载注册 |
 
@@ -99,17 +104,17 @@ bash installers/install-wps-js.sh
 ## 从源码构建与测试 / Build from Source
 
 ### 前置依赖（Windows）
-- Rust 工具链（`x86_64-pc-windows-msvc` + `i686-pc-windows-msvc`，或 GNU 工具链；构建时自动探测并编译 32/64 位双架构核心）
+- 64 位 Windows、64 位 PowerShell 和 x64 Rust 工具链，推荐 `x86_64-pc-windows-msvc`
 - Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
 - Node.js 22 或更新版本（可选，用于运行 JS、代理和 WPS 模拟测试）
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
-# 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -RequireX86
+# 1. 构建 x64 Rust 核心、C# COM 插件和 WPS JSAPI 产物
+.\build.ps1
 
-# 2. 验证 64 位与 32 位原生 FFI 加载
-powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
+# 2. 验证 x64 核心和 Windows 插件
+.\tests\native-arch-smoke.ps1
 
 # 3. 用独立的本地预览版本打包并核对文件，不运行安装向导
 $version = "0.0.0-local.1"
@@ -117,7 +122,7 @@ $version = "0.0.0-local.1"
 .\tests\installer-package-smoke.ps1 -Version $version
 ```
 
-输出为 `dist\WordDocTranslator-Setup-v0.0.0-local.1.exe`。`-Version` 使用三段数字，可附加 `-rc.1` 等预发布标记。文件名、产品版本、安装向导和 Windows 应用列表保留完整标记。Windows 的数字文件版本采用四段格式，例如 `0.0.0.0`。打包检查还会将内嵌的 COM 插件和两套 Rust 核心与本次构建结果逐个比对。
+输出为 `dist\WordDocTranslator-Setup-v0.0.0-local.1.exe`。`-Version` 使用三段数字，可附加 `-rc.1` 等预发布标记。文件名、产品版本、安装向导和 Windows 应用列表保留完整标记。Windows 的数字文件版本采用四段格式，例如 `0.0.0.0`。打包检查会核对中英文系统要求，并将内嵌的 COM 插件和 x64 Rust 核心与本次构建结果逐个比对。
 
 ### 静默安装 / 卸载参数（适合批量部署）
 ```powershell
@@ -144,16 +149,16 @@ WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 运行测试
 
-Node 测试使用模拟的 WPS 宿主和本机回环。Windows 双架构测试在 x64 和 x86 进程中验证正式 DLL、Rust 核心和 WinForms 队列。文档和翻译服务均在内存中模拟，HTTP 检查仅连接 `127.0.0.1`，无需安装 Office。详见[宿主验收步骤](docs/host-tests.md)。
+Node 测试使用模拟的 WPS 宿主和本机回环。Windows 测试在 x64 进程中验证正式 DLL、Rust 核心和 WinForms 队列。文档和翻译服务均在内存中模拟，HTTP 检查仅连接 `127.0.0.1`，无需安装 Office。详见[宿主验收步骤](docs/host-tests.md)。
 
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/translator-engine.test.js tests/proxy.test.mjs
-.\build.ps1 -RequireX86
-.\tests\native-arch-smoke.ps1 -RequireX86
+.\build.ps1
+.\tests\native-arch-smoke.ps1
 ```
 
-**Windows 离线验收包**可带到另一台电脑。双架构构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测还原确认、划词读写、视图、导出、书签撤销和 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
+**Windows 离线验收包**可带到另一台 x64 电脑。构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测还原确认、划词读写、视图、导出、书签撤销和 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
 
 **Windows 实机验收**请使用断网的临时测试账户。以下命令会在私有桌面启动新建的隐藏实例，核对宿主位数和窗口归属。两份同名合成文档用于检查切换、中止、手动重试和连续撤销。另一份混排文档用于验证合并表格、页眉页脚、文本框、已有修订、三种视图和三份导出副本的重新打开。可加 `-ExportOnly` 单测混排与导出。测试无需注册插件，配置、日志和翻译服务均在内存中模拟。
 
@@ -183,9 +188,9 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 <details>
 <summary><b>2. WPS 文字安装后顶部没有出现「文档翻译」选项卡？</b></summary>
 
-1. **彻底退出托盘再重启**：关闭文档后右键右下角托盘 WPS 图标退出后台进程，再重新启动 WPS。
-2. **信任中心开启 COM 插件**：进入 WPS「文件 → 选项 → 信任中心」，勾选 **“启用所有第三方 COM 加载项”** 并重启。
-3. **兼容 32/64 位宿主**：请使用 **`v1.2.0` 及以上版本**（内置 `x64 + x86` 双架构核心）。
+1. 在「关于 WPS」中确认 WPS 为 **64 位**。不支持 32 位 WPS，重新安装插件无法改变 WPS 的位数。
+2. 保存并关闭文档后，从托盘彻底退出 WPS，再重新启动。
+3. 若仍未显示，请检查 WPS 信任中心中的 COM 加载项设置。
 </details>
 
 <details>
@@ -224,7 +229,7 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 仓库 `.github/workflows/release.yml` 已内置 `mirror-to-cnb` 作业：
 1. 在 CNB「个人设置 → 访问令牌」创建一个**最小权限令牌**（建议仅授权本仓库，勾选 `repo-code:rw` 与 `repo-release:rw`）。
 2. 在 GitHub 本仓库「Settings → Secrets and variables → Actions → Repository secrets」中新增名为 **`CNB_TOKEN`** 的密钥。
-3. 此后只需推送 `v*` 标签（如 `git tag -a v1.3.0 -m "v1.3.0" && git push origin v1.3.0`），GitHub Actions 会自动编译 `x64 + x86` 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release（未配置 `CNB_TOKEN` 时自动跳过，不影响 GitHub 发版）。
+3. 此后推送 `v*` 标签时，GitHub Actions 会自动构建 Windows x64 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release。未配置 `CNB_TOKEN` 时会跳过镜像，不影响 GitHub 发版。
 </details>
 
 ---

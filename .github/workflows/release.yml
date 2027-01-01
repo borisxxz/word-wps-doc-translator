@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Universal Setup.exe & Publish GitHub Release
+    name: Build Windows x64 Setup.exe & Publish GitHub Release
     runs-on: windows-latest
     outputs:
       tag: ${{ steps.build.outputs.tag }}
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
@@ -36,7 +36,7 @@ jobs:
         run: cargo test --locked
       - name: Run JS core & local proxy tests
         run: node --test tests/translator-engine.test.js tests/proxy.test.mjs
-      - name: Build universal x64 + x86 binaries & GUI Setup.exe
+      - name: Build x64 binaries & GUI Setup.exe
         id: build
         shell: pwsh
         env:
@@ -46,8 +46,8 @@ jobs:
           if (!$tag.StartsWith('v')) { throw "Expected a release tag starting with v" }
           $ver = $tag.Substring(1)
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          .\build.ps1 -RequireX86
-          .\tests\native-arch-smoke.ps1 -RequireX86
+          .\build.ps1
+          .\tests\native-arch-smoke.ps1
           .\installers\gui-setup\build-installer.ps1 -Version $ver -SkipCoreBuild
           .\tests\installer-package-smoke.ps1 -Version $ver
           $exe = Get-Item -LiteralPath "dist\WordDocTranslator-Setup-v$ver.exe"
@@ -68,7 +68,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.build.outputs.tag }}
-          name: "${{ steps.build.outputs.tag }} - Doc Translator for Word & WPS (x64 + x86)"
+          name: "${{ steps.build.outputs.tag }} - Doc Translator for Word & WPS (Windows x64)"
+          body: |
+            仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。
+
+            Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
           generate_release_notes: true
           files: |
             dist/WordDocTranslator-Setup-v*.exe
@@ -120,10 +124,10 @@ jobs:
           token = os.environ["CNB_TOKEN"]
           repo = os.environ["CNB_REPO"]
           tag = os.environ["RELEASE_TAG"]
-          title = f"{tag} - Doc Translator for Word & WPS (x64 + x86)"
+          title = f"{tag} - Doc Translator for Word & WPS (Windows x64)"
           body = (
-              f"## Doc Translator for Word & WPS {tag}（x64 + x86 通用版）\n\n"
-              f"由 GitHub Actions 自动构建并校验同步至 CNB，内置 64/32 位 MSVC 静态链接 Rust 原生核心。\n"
+              f"## Doc Translator for Word & WPS {tag}（Windows x64）\n\n"
+              "仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。\n\n"
               f"请下载下方 `.exe` 安装向导并可对照 `SHA256SUMS.txt` 校验。\n"
           )
           api = "https://api.cnb.cool"

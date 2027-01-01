@@ -28,8 +28,7 @@ if (-not $SkipCoreBuild) {
 $winComDir = Join-Path $pluginRoot "dist\win-com"
 $dllPath = Join-Path $winComDir "DocTranslatorAddIn.dll"
 $native64 = Join-Path $winComDir "native\x64\doc_translator_core.dll"
-$native32 = Join-Path $winComDir "native\x86\doc_translator_core.dll"
-if (-not (Test-Path -LiteralPath $dllPath) -or (-not (Test-Path -LiteralPath $native64) -and -not (Test-Path -LiteralPath $native32))) {
+if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf) -or -not (Test-Path -LiteralPath $native64 -PathType Leaf)) {
     throw "Missing build output in $winComDir. Run build.ps1 first."
 }
 
@@ -108,14 +107,9 @@ try {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
     Copy-Item -LiteralPath $dllPath -Destination $stageDir
     Copy-Item -LiteralPath $icoPath -Destination $stageDir
-    if (Test-Path -LiteralPath $native64) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
-        Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64")
-    }
-    if (Test-Path -LiteralPath $native32) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x86") | Out-Null
-        Copy-Item -LiteralPath $native32 -Destination (Join-Path $stageDir "native\x86")
-    }
+    # Old build directories can contain other architectures. Package only x64.
+    New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
+    Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64")
 
     $zipPath = Join-Path $tmpDir "Payload.zip"
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)

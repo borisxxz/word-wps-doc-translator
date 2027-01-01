@@ -137,7 +137,7 @@ namespace DocTranslatorAddIn
                 if (!File.Exists(candidate))
                 {
                     string hint = arch == "x86"
-                        ? "当前 Office/WPS 为 32 位，缺少 native\\x86\\doc_translator_core.dll。请使用 64 位 Office/WPS 或编译 32 位 Rust 核心。"
+                        ? "不支持 32 位 Word 或 WPS 文字。请在 64 位 Windows 上使用 64 位 Word 或 WPS 文字。"
                         : "缺少 64 位核心文件：" + rustDll;
                     DiagLog.Error("NativeBootstrap", hint);
                     throw new DllNotFoundException(hint);

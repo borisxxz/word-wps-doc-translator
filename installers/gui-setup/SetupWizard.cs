@@ -1024,7 +1024,7 @@ namespace PluginSetup
             _btnLang.Text = _isZh ? "EN" : "中文";
 
             _lblWTitle.Text = _isZh ? ("欢迎安装 " + SetupConfig.ShortTitleZh) : ("Install " + SetupConfig.ShortTitleEn);
-            _lblWSub.Text = _isZh ? "适用于 Microsoft Word 与 WPS 文字的高性能本地插件" : "Fast, native local add-in for Microsoft Word & WPS Office";
+            _lblWSub.Text = _isZh ? SetupConfig.RequirementsZh : SetupConfig.RequirementsEn;
             string[] hls = _isZh ? SetupConfig.HighlightsZh : SetupConfig.HighlightsEn;
             for (int i = 0; i < _highlightLabels.Count && i < hls.Length; i++) _highlightLabels[i].Text = hls[i];
             _btnRefreshEnv.Text = _isZh ? "重新检测" : "Refresh";
@@ -1033,8 +1033,8 @@ namespace PluginSetup
             _lblOptTitle.Text = _isZh ? "选择安装位置与宿主集成" : "Install Location & Host Integration";
             _lblDirLbl.Text = _isZh ? "目标文件夹（免管理员权限，写入当前用户目录）：" : "Destination Folder (Per-user, no admin required):";
             _btnBrowse.Text = _isZh ? "浏览..." : "Browse...";
-            _chkWord.Text = _isZh ? "注册到 Microsoft Word（COM 加载项 + 自动防禁用保护）" : "Register for Microsoft Word (COM Add-in + Resiliency protection)";
-            _chkWps.Text = _isZh ? "注册到 WPS 文字（写入 AddinsWL 白名单，绝不影响其他插件）" : "Register for WPS Office (Idempotent AddinsWL whitelist)";
+            _chkWord.Text = _isZh ? "注册到 64 位 Microsoft Word（COM 加载项与防禁用保护）" : "Register for 64-bit Word (COM add-in and resiliency)";
+            _chkWps.Text = _isZh ? "注册到 64 位 WPS 文字（写入 AddinsWL 白名单）" : "Register for 64-bit WPS Office (AddinsWL whitelist)";
             _chkAppsEntry.Text = _isZh ? "在 Windows「应用和功能」中注册正规卸载程序" : "Register in Windows 'Apps & Features' for standard uninstall";
             _lblSpaceNote.Text = _isZh
                 ? "所需磁盘空间约 2.5 MB · 升级安装不会丢失您已保存的配置、收藏表达式与加密密钥。"

@@ -51,8 +51,8 @@ jobs:
       - name: Install and remove the production WPS ZIP in a temporary home
         run: python3 -B tests/test_wps_package.py -v
 
-  windows-universal-build:
-    name: Windows Universal Build (x64 + x86) & Installer Smoke
+  windows-x64-build:
+    name: Windows x64 Build & Installer Smoke
     runs-on: windows-latest
     env:
       PREVIEW_VERSION: 0.0.0-ci.${{ github.run_number }}.${{ github.run_attempt }}
@@ -60,28 +60,25 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
-      - name: Build universal plugin (x64 + x86 Rust + WinForms COM + WPS JS)
+      - name: Build and verify the x64 plugin and WPS JS
         shell: pwsh
         run: |
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          .\build.ps1 -RequireX86
-          .\tests\native-arch-smoke.ps1 -RequireX86
+          .\build.ps1
+          .\tests\native-arch-smoke.ps1
       - name: Verify portable Windows test kit without starting Office
         shell: pwsh
         run: .\tests\windows-com-kit-smoke.ps1
       - name: Check the production WPS ZIP against the Windows build
         shell: pwsh
         run: python -B installers/wps_js.py --bundle "dist\WordDocTranslator-WPS-JS-v$env:PREVIEW_VERSION.zip" --check-build
-      - name: Verify the kit under 32-bit Windows PowerShell without Office
-        shell: pwsh
-        run: |
-          $ps32 = Join-Path $env:WINDIR "SysWOW64\WindowsPowerShell\v1.0\powershell.exe"
-          & $ps32 -NoProfile -NonInteractive -File .\tests\windows-com-kit-smoke.ps1
-          if ($LASTEXITCODE) { throw "32-bit kit verification failed" }
+      - name: Verify the kit under x64 Windows PowerShell 5.1 without Office
+        shell: powershell
+        run: .\tests\windows-com-kit-smoke.ps1
       - name: Compile both embedded pane probes without registration or Office
         shell: pwsh
         run: .\tests\embedded-pane-smoke.ps1 -CompileOnly
@@ -101,7 +98,7 @@ jobs:
           if ((Get-ItemPropertyValue -LiteralPath $app -Name DisplayVersion) -cne $env:PREVIEW_VERSION) {
             throw "Unexpected installed version"
           }
-          foreach ($f in @("DocTranslatorAddIn.dll","native\x64\doc_translator_core.dll","native\x86\doc_translator_core.dll","Uninstall.exe")) {
+          foreach ($f in @("DocTranslatorAddIn.dll","native\x64\doc_translator_core.dll","Uninstall.exe")) {
             if (-not (Test-Path (Join-Path $tmpDir $f))) { throw "Missing installed file: $f" }
           }
           $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "--uninstall","--silent","--dir=`"$tmpDir`"" -WindowStyle Hidden -Wait -PassThru
@@ -111,7 +108,7 @@ jobs:
       - name: Upload build artifact (preview)
         uses: actions/upload-artifact@v7
         with:
-          name: WordDocTranslator-Setup-Windows-Universal
+          name: WordDocTranslator-Setup-Windows-x64
           path: dist/WordDocTranslator-Setup-v*.exe
           retention-days: 7
           if-no-files-found: error

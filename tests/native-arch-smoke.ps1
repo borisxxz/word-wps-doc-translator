@@ -51,27 +51,24 @@ public static class ArchSmoke
     [IO.File]::WriteAllText($csPath, $code, [Text.Encoding]::UTF8)
 
     Copy-Item -LiteralPath $dllPath -Destination $tmp
-    Copy-Item -Recurse -LiteralPath (Join-Path $BinDir "native") -Destination (Join-Path $tmp "native")
-
-    $archs = @(
-        @{ Name = "x64"; Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\doc_translator_core.dll"); Required = $true },
-        @{ Name = "x86"; Csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe";   Platform = "x86"; Native = (Join-Path $tmp "native\x86\doc_translator_core.dll"); Required = [bool]$RequireX86 }
-    )
-
-    foreach ($a in $archs) {
-        if (-not (Test-Path -LiteralPath $a.Native)) {
-            if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
-            Write-Host "[SKIP] $($a.Name) native DLL not present."
-            continue
-        }
-        Write-Host "[$($a.Name)] Production DLL, loopback HTTP and offline WinForms queue"
-        $exe = Join-Path $tmp "smoke_$($a.Name).exe"
-        & $a.Csc /nologo /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'DocTranslatorAddIn.dll')" $csPath (Join-Path $PSScriptRoot "WriteBackSmoke.cs") (Join-Path $PSScriptRoot "NativeDispatchSmoke.cs")
-        if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
+    # Never opt in to another architecture just because an older DLL is present.
+    $archs = if ($RequireX86) { "x64", "x86" } else { "x64" }
+    foreach ($arch in $archs) {
+        $native = Join-Path $BinDir "native\$arch\doc_translator_core.dll"
+        if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Missing required $arch native DLL: $native" }
+        $targetDir = Join-Path $tmp "native\$arch"
+        New-Item -ItemType Directory -Path $targetDir | Out-Null
+        Copy-Item -LiteralPath $native -Destination $targetDir
+        $framework = if ($arch -eq "x64") { "Framework64" } else { "Framework" }
+        $csc = Join-Path $env:WINDIR "Microsoft.NET\$framework\v4.0.30319\csc.exe"
+        Write-Host "[$arch] Production DLL, loopback HTTP and offline WinForms queue"
+        $exe = Join-Path $tmp "smoke_$arch.exe"
+        & $csc /nologo /platform:$arch /out:$exe "/r:$(Join-Path $tmp 'DocTranslatorAddIn.dll')" $csPath (Join-Path $PSScriptRoot "WriteBackSmoke.cs") (Join-Path $PSScriptRoot "NativeDispatchSmoke.cs")
+        if ($LASTEXITCODE -ne 0) { throw "csc failed for $arch" }
         & $exe
-        if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
+        if ($LASTEXITCODE -ne 0) { throw "Native $arch FFI smoke test failed ($LASTEXITCODE)" }
         # Exercise the same isolated, provider-free runner as the portable kit.
-        & (Join-Path $PSScriptRoot "offline-com-smoke.ps1") -SelfTest -IncludeQueue -Platform $a.Name -BinDir $tmp
+        & (Join-Path $PSScriptRoot "offline-com-smoke.ps1") -SelfTest -IncludeQueue -Platform $arch -BinDir $tmp
     }
 } finally {
     $target = [IO.Path]::GetFullPath($tmp)

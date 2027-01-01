@@ -25,7 +25,7 @@ Get-ChildItem -Path $distWin -Filter "*.old.*" -Recurse -ErrorAction SilentlyCon
     try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch {}
 }
 
-# 1. Build Rust core cdylib (x64 + optional/required x86 for 32-bit Word/WPS)
+# 1. Standard builds target x64. Keep the old explicit build flag for local tooling.
 $rustDir = Join-Path $root "rust-core"
 $x86Target = $null
 if (-not $SkipRustBuild) {
@@ -35,23 +35,18 @@ if (-not $SkipRustBuild) {
         cargo build --release
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
 
-        $installedTargets = ""
-        try { $installedTargets = (rustup target list --installed 2>$null) -join "`n" } catch {}
-        if ($installedTargets -match 'i686-pc-windows-msvc') {
-            $x86Target = 'i686-pc-windows-msvc'
-        } elseif (($installedTargets -match 'i686-pc-windows-gnu') -and (Get-Command i686-w64-mingw32-gcc -ErrorAction SilentlyContinue)) {
-            $x86Target = 'i686-pc-windows-gnu'
-        }
-
-        if ($x86Target) {
+        if ($RequireX86) {
+            $installedTargets = (rustup target list --installed) -join "`n"
+            if ($installedTargets -match 'i686-pc-windows-msvc') {
+                $x86Target = 'i686-pc-windows-msvc'
+            } elseif (($installedTargets -match 'i686-pc-windows-gnu') -and (Get-Command i686-w64-mingw32-gcc -ErrorAction SilentlyContinue)) {
+                $x86Target = 'i686-pc-windows-gnu'
+            } else {
+                throw "Legacy build requested but no i686 toolchain was found."
+            }
             Write-Host "[Plugin 2] Building Rust core (release x86 via $x86Target) ..."
             cargo build --release --target $x86Target
-            if ($LASTEXITCODE -ne 0) {
-                if ($RequireX86) { throw "x86 Rust build ($x86Target) failed ($LASTEXITCODE)" }
-                Write-Warning "[Plugin 2] Optional x86 Rust build failed ($LASTEXITCODE); continuing with x64 only."
-            }
-        } elseif ($RequireX86) {
-            throw "RequireX86 was specified, but no usable 32-bit Rust target (i686-pc-windows-msvc or i686-pc-windows-gnu + i686-w64-mingw32-gcc) was found."
+            if ($LASTEXITCODE -ne 0) { throw "x86 Rust build ($x86Target) failed ($LASTEXITCODE)" }
         }
     } finally {
         Pop-Location
@@ -70,12 +65,11 @@ if ((-not $SkipRustBuild) -or (-not (Test-Path $destRustDll))) {
     }
 }
 
-$rust32Candidates = @(
-    (Join-Path $rustDir "target\i686-pc-windows-msvc\release\doc_translator_core.dll"),
-    (Join-Path $rustDir "target\i686-pc-windows-gnu\release\doc_translator_core.dll")
-)
-$rust32Dll = $rust32Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($rust32Dll) {
+if ($RequireX86) {
+    $targets = if ($x86Target) { $x86Target } else { "i686-pc-windows-msvc", "i686-pc-windows-gnu" }
+    $rust32Dll = $targets | ForEach-Object { Join-Path $rustDir "target\$_\release\doc_translator_core.dll" } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (!$rust32Dll) { throw "Missing legacy Rust DLL" }
     New-Item -ItemType Directory -Force -Path (Join-Path $distWin "native\x86") | Out-Null
     Copy-Item -Force $rust32Dll (Join-Path $distWin "native\x86\doc_translator_core.dll")
 }

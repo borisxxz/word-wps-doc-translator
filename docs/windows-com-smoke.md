@@ -1,6 +1,8 @@
 # Windows Word / WPS 文字离线验收包
 
-本包用于复核批量翻译、视图、导出、修订和撤销。测试使用合成文档和内存中的模拟翻译服务、配置与日志。无需安装插件或提供密钥。目标机需要 Windows PowerShell 5.1 或 PowerShell 7 和 .NET Framework 4.8（含系统自带的 `csc.exe`）。开发机已提供 x64 和 x86 两套 Rust 核心，目标机无需安装 Rust、Git 或 Python。
+**仅支持 64 位 Windows 上的 64 位 Microsoft Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。**
+
+本包用于复核批量翻译、视图、导出、修订和撤销。测试使用合成文档和内存中的模拟翻译服务、配置与日志。无需安装插件或提供密钥。请使用 64 位 Windows PowerShell 5.1 或 PowerShell 7，并确认已安装 .NET Framework 4.8（含系统自带的 `csc.exe`）。验收包已含 x64 Rust 核心，目标机无需安装 Rust、Git 或 Python。
 
 ## 先自检
 
@@ -10,15 +12,15 @@
 .\tests\offline-com-smoke.ps1 -SelfTest
 ```
 
-自检会编译临时测试程序，在私有桌面上核对隐藏窗口归属、调用 Rust 核心并验证合成 DOCX。它不会启动 Word 或 WPS。64 位 Windows 应看到 x64 和 x86 各两行 `[PASS]`，32 位 Windows 只检查 x86。要单测某个架构，可加 `-Platform x86` 或 `-Platform x64`。若执行策略不允许运行本地脚本，请使用允许执行可信测试脚本的测试环境。
+自检会编译临时测试程序，在私有桌面上核对隐藏窗口归属、调用 Rust 核心并验证合成 DOCX。它不会启动 Word 或 WPS。应看到两行 `[PASS]`，第一行应注明 `x64`。若执行策略不允许运行本地脚本，请使用允许执行可信测试脚本的测试环境。
 
-需要检查文档操作和翻译队列时，在自检命令中加 `-IncludeQueue`。每种架构共应看到 127 行 `[PASS]`。此模式可能需要几分钟，同样不会启动真实宿主。
+需要检查文档操作和翻译队列时，在自检命令中加 `-IncludeQueue`。应看到 127 行 `[PASS]`。此模式可能需要几分钟，同样不会启动真实宿主。
 
 ```powershell
 .\tests\offline-com-smoke.ps1 -SelfTest -IncludeQueue
 ```
 
-| 每种架构的检查 | 项数 | 核对内容 |
+| x64 检查 | 项数 | 核对内容 |
 | --- | ---: | --- |
 | 基础自检 | 2 | 私有桌面、窗口归属和 Rust 核心。检查合成 DOCX、两种预期导出布局和 16 个故意损坏的对照样本 |
 | 还原与划词 | 38 | 中英文窗格和功能区回调的还原确认、默认取消、切换文档、书签变化、修订、划词读写及焦点 |
@@ -43,9 +45,9 @@
 .\tests\offline-com-smoke.ps1 -HostApp Both
 ```
 
-脚本根据注册的 Office 程序识别架构，可用 `-Platform x86` 或 `-Platform x64` 指定已安装宿主的实际架构。启动时明确指定随机创建的私有桌面，测试子进程通过本机管道传回日志。每种宿主都应打印程序版本、位数、COM 版本和进程号 `pid`，可用于核对本次实例是否退出。无法确认私有桌面、新建的隐藏实例、窗口归属或位数时，停止该项测试并保留报错。不要把 64 位系统中的 x86 自检记成 32 位宿主实测。
+脚本在启动前读取已注册的宿主程序并核对位数。无法确认是 x64 程序时会停止。启动时明确指定随机创建的私有桌面，测试子进程通过本机管道传回日志。每种宿主都应打印程序版本、位数、COM 版本和进程号 `pid`，可用于核对本次实例是否退出。无法确认私有桌面、新建的隐藏实例、窗口归属或位数时，停止该项测试并保留报错。
 
-**验证 32 位 Office** 时，先运行 `.\tests\offline-com-smoke.ps1 -SelfTest -IncludeQueue -Platform x86`。在装有 32 位 Word 的独立环境运行 `.\tests\offline-com-smoke.ps1 -HostApp Word -Platform x86`，32 位 WPS 则把 `Word` 换成 `WPS`。确认输出的宿主文件版本后标有 `x86`。指定 `-Platform` 不会把已安装的 64 位 Office 变成 32 位。
+在「关于 Word」或「关于 WPS」中确认应用本身为 64 位。仅查看 Windows 的系统类型无法判断 Office 的位数。
 
 仅复测混排文档的视图、还原、导出与重开时，运行 `.\tests\offline-com-smoke.ps1 -HostApp Word -ExportOnly` 或将 `Word` 换成 `WPS`。这仍会启动指定宿主。`-ExportOnly` 不能与 `-SelfTest` 或 `-Bundle` 合用。
 
