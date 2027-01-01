@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.2.0",
+    [string]$Version = "1.3.0",
     [switch]$SkipCoreBuild
 )
 
@@ -10,7 +10,7 @@ $pluginRoot = Split-Path -Parent (Split-Path -Parent $setupDir)
 # The package name, wizard, Windows Apps list and file properties must
 # describe the same build. Validate the version before using it in paths or C#.
 if ($Version -cnotmatch '\A(?<core>[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})(?:-[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?\z') {
-    throw "Expected a version like 1.2.0 or 1.2.1-rc.1."
+    throw "Expected a version like 1.3.0 or 1.3.1-rc.1."
 }
 $parts = $Matches.core.Split('.')
 foreach ($part in $parts) {

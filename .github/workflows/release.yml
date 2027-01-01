@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.2.0)"
+        description: "Release tag (e.g. v1.3.0)"
         required: true
 
 permissions:
@@ -72,6 +72,10 @@ jobs:
           body: |
             仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。
 
+            下载 `WordDocTranslator-Setup-${{ steps.build.outputs.tag }}.exe` 和 `SHA256SUMS.txt`，安装前请核对 SHA-256。
+
+            [查看本版更新说明与注意事项](${{ github.server_url }}/${{ github.repository }}/blob/${{ steps.build.outputs.tag }}/docs/release-notes.md)
+
             Requires 64-bit Windows and 64-bit Word or WPS. 32-bit versions are unsupported.
           generate_release_notes: true
           files: |
@@ -128,7 +132,8 @@ jobs:
           body = (
               f"## Doc Translator for Word & WPS {tag}（Windows x64）\n\n"
               "仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。\n\n"
-              f"请下载下方 `.exe` 安装向导并可对照 `SHA256SUMS.txt` 校验。\n"
+              f"下载 `WordDocTranslator-Setup-{tag}.exe` 和 `SHA256SUMS.txt`，安装前请核对 SHA-256。\n\n"
+              f"[查看本版更新说明与注意事项](https://cnb.cool/{repo}/-/blob/{tag}/docs/release-notes.md)\n"
           )
           api = "https://api.cnb.cool"
           headers = {

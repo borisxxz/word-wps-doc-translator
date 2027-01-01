@@ -12,15 +12,17 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ---
 
-主分支的文档切换保护、导出改进和安装包变更见[待发布版本说明](docs/release-notes.md)。
+**[下载 v1.3.0（Windows x64）](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.3.0)** ｜ [版本说明](docs/release-notes.md)
+
+本版加强了切换文档时的回写保护，改进了还原、连续撤销和导出副本。Windows 版仅支持 64 位 Word 和 WPS 文字。
 
 ## 界面预览 / Screenshots
 
-主分支将翻译、视图切换、导出和还原分区，减少误操作。聚焦顶部标签后，按左右方向键切换，Home / End 跳到首尾。Windows 原生面板在插件加载时读取系统应用主题，WPS JS 面板跟随宿主提供的色彩偏好。
+面板将翻译、视图切换、导出和还原分区，减少误操作。聚焦顶部标签后，按左右方向键切换，Home / End 跳到首尾。Windows 原生面板在插件加载时读取系统应用主题，WPS JS 面板跟随宿主提供的色彩偏好。
 
-![主分支 WPS JS 面板（离线演示）](docs/screenshots/05-wps-preview.png)
+![WPS JS 面板（离线演示）](docs/screenshots/05-wps-preview.png)
 
-下方的 Windows 插件面板来自此前发布版，安装向导来自当前 x64 候选版。
+下方的 Windows 插件面板来自此前发布版，安装向导截图来自 v1.3.0 的 x64 候选版。
 
 | 文档翻译主面板（免 Key 微软翻译 + 视图切换） | 我的引擎配置（自由命名 + 13 种机翻/大模型） |
 | :---: | :---: |
@@ -126,13 +128,13 @@ $version = "0.0.0-local.1"
 
 ### 静默安装 / 卸载参数（适合批量部署）
 ```powershell
-WordDocTranslator-Setup-v1.2.0.exe --silent
-WordDocTranslator-Setup-v1.2.0.exe --silent --dir="D:\Tools\WordDocTranslator"
-WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent
-WordDocTranslator-Setup-v1.2.0.exe --uninstall --silent --purge
+.\WordDocTranslator-Setup-v1.3.0.exe --silent
+.\WordDocTranslator-Setup-v1.3.0.exe --silent --dir="D:\Tools\WordDocTranslator"
+.\WordDocTranslator-Setup-v1.3.0.exe --uninstall --silent
+.\WordDocTranslator-Setup-v1.3.0.exe --uninstall --silent --purge
 ```
 
-### 回写保护（主分支，尚未发版）
+### 回写保护
 
 批量翻译在扫描前后核对活动文档，写入前再次核对文档、段落内容和中止状态。仅勾选「正文」会跳过表格。切换文档后，请先切回原文档再定位或重试失败段。若原文已修改，请用「翻译选中区域」重新扫描修改后的段落。过期的扫描结果和空白译文会记为失败，后续段落可继续处理。重试失败段时选择「直接替换原文」也需要确认。此检查针对文本，无法识别纯格式修改。
 
@@ -180,9 +182,13 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 <details>
 <summary><b>1. 双击安装包时 Windows 弹出“Windows 已保护你的电脑（SmartScreen）”怎么办？</b></summary>
 
-本项目为个人免费开源软件，暂未购买商业代码签名证书，首次运行可能出现 SmartScreen 提示：
-1. 点击 **「更多信息」** → **「仍要运行」** 即可正常安装。
-2. 建议对照 Release 附带的 `SHA256SUMS.txt` 执行 `Get-FileHash .\WordDocTranslator-Setup-v1.2.0.exe -Algorithm SHA256` 校验完整性，或克隆源码自行本地编译。
+v1.3.0 的 Windows 安装程序未签名。请从上方 GitHub 或 CNB 的版本页下载安装包和 `SHA256SUMS.txt`，在下载目录运行以下命令。
+
+```powershell
+Get-FileHash .\WordDocTranslator-Setup-v1.3.0.exe -Algorithm SHA256
+```
+
+将输出的 `Hash` 与同版本 `SHA256SUMS.txt` 中该文件的值比对。来源不明或校验不一致时请勿运行。
 </details>
 
 <details>

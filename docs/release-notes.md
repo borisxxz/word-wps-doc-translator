@@ -1,8 +1,8 @@
 # 版本说明
 
-## 待发布
+## v1.3.0（2027-01-01）
 
-以下为主分支相对 [v1.2.0](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.2.0) 的变化。正式安装包仍以 [Releases](https://github.com/borisxxz/word-wps-doc-translator/releases/latest) 为准。
+本版相对 [v1.2.0](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.2.0) 加强了文档切换保护，改进了还原、撤销和副本导出。可从 [GitHub](https://github.com/borisxxz/word-wps-doc-translator/releases/tag/v1.3.0) 或 [CNB](https://cnb.cool/boris007/word-wps-doc-translator/-/releases/tag/v1.3.0) 下载 `WordDocTranslator-Setup-v1.3.0.exe` 和 `SHA256SUMS.txt`。安装程序未签名，请在运行前核对 SHA-256。
 
 **Windows 版仅支持 64 位 Windows 上的 64 位 Word 或 WPS 文字。不支持 32 位 Windows、Word 或 WPS。** 安装前请确认应用本身的位数。旧版本安装包上的架构标注只适用于对应版本。
 
