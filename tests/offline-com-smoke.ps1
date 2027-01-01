@@ -3,6 +3,8 @@ param(
     [Parameter(ParameterSetName = "Host")]
     [ValidateSet("Word", "WPS", "Both")]
     [string]$HostApp = "Both",
+    [Parameter(ParameterSetName = "Host")]
+    [switch]$ExportOnly,
     [Parameter(Mandatory, ParameterSetName = "SelfTest")]
     [switch]$SelfTest,
     [Parameter(ParameterSetName = "SelfTest")]
@@ -25,7 +27,7 @@ $BinDir = (Resolve-Path -LiteralPath $BinDir).ProviderPath
 $sourceNames = @("win-com/OfficeComInterop.cs", "win-com/RibbonIcons.cs", "win-com/RustCoreBridge.cs",
     "win-com/Connect.cs", "win-com/TranslatorPaneControl.cs", "win-com/WordTranslateAdapter.cs",
     "tests/OfflineServices.cs", "tests/OfflineDesktop.cs", "tests/OfflineBatchSmoke.cs",
-    "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "tests/OfflineComSmoke.cs")
+    "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "tests/OfflineExportSmoke.cs", "tests/OfflineComSmoke.cs")
 
 function Get-SmokePlatform([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
@@ -98,10 +100,14 @@ if ($PSCmdlet.ParameterSetName -eq "SelfTest") {
     $mode = if ($IncludeQueue) { "--queue-test" } else { "--self-test" }
     foreach ($arch in $archs) { $jobs += @{ Kind = $mode; Arch = $arch } }
 } else {
+    if ($ExportOnly -and !$PSBoundParameters.ContainsKey("HostApp")) {
+        throw "ExportOnly starts Office. Specify -HostApp Word, WPS or Both."
+    }
     foreach ($kind in "Word", "WPS") {
         if ($HostApp -ne "Both" -and $HostApp -ne $kind) { continue }
         $arch = if ($Platform) { $Platform } else { Get-OfficePlatform $kind }
-        $jobs += @{ Kind = $kind; Arch = $arch }
+        $mode = if ($ExportOnly) { "$kind-export" } else { $kind }
+        $jobs += @{ Kind = $mode; Arch = $arch }
     }
 }
 foreach ($job in $jobs) {
@@ -123,7 +129,7 @@ try {
         if (!(Test-Path -LiteralPath $exe)) {
             New-Item -ItemType Directory -Path $bin | Out-Null
             Copy-Item -LiteralPath $job.Core -Destination $bin
-            & $csc /nologo "/platform:$arch" /codepage:65001 "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll $sources
+            & $csc /nologo "/platform:$arch" /codepage:65001 "/out:$exe" /r:Microsoft.CSharp.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Net.Http.dll /r:System.IO.Compression.dll /r:System.Xml.Linq.dll $sources
             if ($LASTEXITCODE -ne 0) { throw "Offline COM smoke compilation failed for $arch" }
         }
         & $exe $job.Kind

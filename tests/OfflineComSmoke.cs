@@ -13,7 +13,7 @@ using Payload = System.Collections.Generic.Dictionary<string, object>;
 
 // Intercept the timing of two calls. The host mode supplies real COM objects,
 // the queue self-test uses the same batch assertions with in-memory tables.
-public sealed class OfflineComSmoke
+public sealed partial class OfflineComSmoke
 {
     private readonly dynamic app;
     public dynamic Documents { get { return app.Documents; } }
@@ -56,11 +56,12 @@ public sealed class OfflineComSmoke
         try
         {
             Check((args.Length == 1 || args.Length == 2) &&
-                (args[0] == "Word" || args[0] == "WPS" || args[0] == "--self-test" || args[0] == "--queue-test"),
-                "Specify Word, WPS, --self-test or --queue-test.");
+                (args[0] == "Word" || args[0] == "WPS" || args[0] == "Word-export" || args[0] == "WPS-export" ||
+                    args[0] == "--self-test" || args[0] == "--queue-test"), "Invalid smoke test mode.");
             if (args.Length == 1) return OfflineDesktop.Launch(args[0]);
             IntPtr desktop = OfflineDesktop.InitializeChild(args[1]);
-            if (args[0] == "Word" || args[0] == "WPS") RunHost(args[0], desktop);
+            if (args[0].EndsWith("-export", StringComparison.Ordinal)) RunHost(args[0].Split('-')[0], desktop, true);
+            else if (args[0] == "Word" || args[0] == "WPS") RunHost(args[0], desktop, false);
             else
             {
                 using (var window = new Form())
@@ -74,6 +75,7 @@ public sealed class OfflineComSmoke
                 Check(!Convert.ToBoolean(result["skip"]), "Unexpected Rust result");
                 Console.WriteLine("[PASS] Private STA desktop, window ownership and Rust core ({0}), no Office host",
                     Environment.Is64BitProcess ? "x64" : "x86");
+                OfflineExportFixture.SelfTest();
                 if (args[0] == "--queue-test") RunWithMessages(CheckOfflineQueue);
             }
             return 0;
@@ -102,7 +104,7 @@ public sealed class OfflineComSmoke
 
     private static void CheckOfflineQueue()
     {
-        Console.WriteLine("[SIMULATED] Checking restore dialogs and helper actions with in-memory documents");
+        Console.WriteLine("[SIMULATED] Checking restore, selection, view and export actions with in-memory documents");
         OfflineDocumentSmoke.RunChecks();
         OfflineBatchSmoke.RunChecks();
         Console.WriteLine("[SIMULATED] Replaying the host batch cases with in-memory tables");
@@ -121,7 +123,7 @@ public sealed class OfflineComSmoke
         });
     }
 
-    private static void RunHost(string kind, IntPtr desktop)
+    private static void RunHost(string kind, IntPtr desktop, bool exportOnly)
     {
         bool word = kind == "Word";
         string name = word ? "WINWORD" : "wps";
@@ -181,6 +183,8 @@ public sealed class OfflineComSmoke
             RunWithMessages(() =>
             {
                 var runner = new OfflineComSmoke((object)app);
+                runner.CheckExports(kind, docs, checkWindow);
+                if (exportOnly) return;
                 runner.Exercise(docs[0], docs[1]);
                 runner.CheckReopen(docs[0], docs[1], () =>
                 {

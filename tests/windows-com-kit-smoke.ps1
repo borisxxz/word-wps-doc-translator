@@ -21,7 +21,7 @@ try {
     # Check every path and byte before executing anything from the kit.
     $expected = @("LICENSE", "README.md", "tests/offline-com-smoke.ps1",
         "tests/OfflineServices.cs", "tests/OfflineDesktop.cs", "tests/OfflineComSmoke.cs", "tests/OfflineBatchSmoke.cs",
-        "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "win-com/Connect.cs",
+        "tests/OfflineTableHost.cs", "tests/OfflineDocumentSmoke.cs", "tests/OfflineExportSmoke.cs", "win-com/Connect.cs",
         "win-com/WordTranslateAdapter.cs", "win-com/TranslatorPaneControl.cs", "win-com/OfficeComInterop.cs",
         "win-com/RustCoreBridge.cs", "win-com/RibbonIcons.cs",
         "dist/win-com/native/x64/doc_translator_core.dll", "dist/win-com/native/x86/doc_translator_core.dll")
@@ -40,11 +40,15 @@ try {
     Write-Host "[PASS] Exact Windows kit contents, including both native cores"
 
     $script = Join-Path $unpacked "tests\offline-com-smoke.ps1"
+    $entry = $ExecutionContext.InvokeCommand.GetCommand($script, [System.Management.Automation.CommandTypes]::ExternalScript)
+    $exportSets = @($entry.ParameterSets | Where-Object { $_.Parameters.Name -contains 'ExportOnly' })
+    if ($exportSets.Count -ne 1 -or $exportSets[0].Name -ne 'Host') { throw "ExportOnly must require host mode" }
     $checks = @(& $script -SelfTest)
     $arches = if ([Environment]::Is64BitOperatingSystem) { "x64", "x86" } else { "x86" }
     foreach ($arch in $arches) {
         if (!($checks -match "^\[PASS\].*\($arch\), no Office host$")) { throw "Missing $arch desktop check" }
     }
+    if (@($checks -match '^\[PASS\] DOCX fixture,').Count -ne @($arches).Count) { throw "Missing DOCX controls" }
     $checks
 
     # The extracted runner must refuse missing and mismatched cores before

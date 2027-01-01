@@ -145,7 +145,7 @@ node --test tests/translator-engine.test.js tests/proxy.test.mjs
 
 **Windows 离线验收包**可带到另一台电脑。双架构构建完成后，执行 `.\tests\offline-com-smoke.ps1 -Bundle DtWindowsSmoke.zip`。使用未占用的文件名。测试机完整解压后运行 `.\tests\offline-com-smoke.ps1 -SelfTest`，加 `-IncludeQueue` 可复测还原确认、划词读写、视图、导出、书签撤销和 WinForms 队列。两种模式都不启动 Office。目标机无需 Rust 工具链，详见[Windows 验收包说明](docs/windows-com-smoke.md)。
 
-**Windows 实机验收**请使用断网的临时测试账户。以下命令会在私有桌面启动新建的隐藏实例，核对宿主位数和窗口归属，使用两份同名的合成文档检查切换、中止、手动重试、多窗格撤销和修订。测试无需注册插件，配置、日志和翻译服务均在内存中模拟。
+**Windows 实机验收**请使用断网的临时测试账户。以下命令会在私有桌面启动新建的隐藏实例，核对宿主位数和窗口归属。两份同名合成文档用于检查切换、中止、手动重试和连续撤销。另一份混排文档用于验证合并表格、页眉页脚、文本框、已有修订、三种视图和三份导出副本的重新打开。可加 `-ExportOnly` 单测混排与导出。测试无需注册插件，配置、日志和翻译服务均在内存中模拟。
 
 ```powershell
 .\tests\offline-com-smoke.ps1 -HostApp Word
