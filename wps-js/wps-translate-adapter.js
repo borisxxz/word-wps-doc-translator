@@ -42,16 +42,20 @@
     return '';
   }
 
-  function identifyDocument(doc) {
+  function documentPath(doc) {
     var full = '';
     try { full = String(doc.FullName || ''); } catch (e) { }
     if (!full) {
       try { full = String(doc.Name || ''); } catch (e) { }
     }
+    return full;
+  }
+
+  function identifyDocument(doc) {
+    var full = documentPath(doc);
     var id = documentId(doc);
-    var identity = { path: full, id: id };
+    var identity = { path: full, id: id, doc: doc };
     if (!id) {
-      identity.doc = doc;
       // Linux WPS can return a new JS wrapper on every ActiveDocument read.
       // Retain the actual owning window so it can be checked again after close.
       if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(full)) {
@@ -66,7 +70,11 @@
     if (!expected) return;
     var current = identifyDocument(doc);
     if (current.path === expected.path && current.id === expected.id) {
-      if (expected.id || expected.doc === doc) return;
+      if (expected.doc === doc) return;
+      // A host may recycle the ID on a same-path reopen. The original
+      // wrapper must still report the identity we captured at the start.
+      if (expected.id && documentId(expected.doc) === expected.id &&
+          documentPath(expected.doc) === expected.path) return;
       // A reopened file can reuse both the path and the numeric window handle.
       // Check the original document and window, not just the new wrappers.
       if (expected.handle && current.handle === expected.handle) {
@@ -396,6 +404,10 @@
     });
   }
 
+  function sourceChanged() {
+    return new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
+  }
+
   function buildSafeDeletePlan(doc, targetPrefix, pairPrefix) {
     var plan = [];
     var prevShow = false;
@@ -441,8 +453,14 @@
               if (rawT.length && rawT.charCodeAt(rawT.length - 1) === 13) delEnd = e - 1;
             }
           }
-          plan.push({ name: name, start: s, delStart: delStart, delEnd: delEnd, storyType: Number(rng.StoryType) });
-        } catch (eItem) { }
+          plan.push({
+            name: name, start: s, end: e, delStart: delStart, delEnd: delEnd, storyType: Number(rng.StoryType) || 0,
+            text: (delStart < s ? '\r' : '') + (delEnd < e ? rawT.slice(0, -1) : rawT)
+          });
+        } catch (eItem) {
+          // A partial plan must not clear the original's tracking bookmarks.
+          if (targetPrefix === TR_PREFIX) throw eItem;
+        }
       }
     } finally {
       try { doc.Bookmarks.ShowHidden = prevShow; } catch (e) { }
@@ -451,7 +469,7 @@
     return plan;
   }
 
-  function executeDeletePlan(doc, plan) {
+  function executeDeletePlan(doc, plan, verify) {
     var removed = 0;
     for (var i = 0; i < plan.length; i++) {
       var item = plan[i];
@@ -459,13 +477,32 @@
         if (!doc.Bookmarks.Exists(item.name)) continue;
         var bm = doc.Bookmarks.Item(item.name);
         var rng = bm.Range.Duplicate;
+        // Restore probes paragraph marks before opening the undo group.
+        // Do not apply those absolute offsets to a moved or edited bookmark.
+        if (verify && (Number(rng.Start) !== item.start || Number(rng.End) !== item.end ||
+            (Number(rng.StoryType) || 0) !== item.storyType)) {
+          throw sourceChanged();
+        }
         if (item.delEnd > item.delStart) {
           rng.SetRange(item.delStart, item.delEnd);
+          if (verify) {
+            if (String(rng.Text || '') !== item.text ||
+                Number(rng.Start) !== item.delStart || Number(rng.End) !== item.delEnd) {
+              throw sourceChanged();
+            }
+            verify();
+          }
           rng.Text = '';
           removed++;
         }
-      } catch (e) { }
-      try { if (doc.Bookmarks.Exists(item.name)) doc.Bookmarks.Item(item.name).Delete(); } catch (e) { }
+        if (doc.Bookmarks.Exists(item.name)) {
+          bm = doc.Bookmarks.Item(item.name);
+          if (verify) verify();
+          bm.Delete();
+        }
+      } catch (e) {
+        if (verify) throw e;
+      }
     }
     return removed;
   }
@@ -693,7 +730,8 @@
     }
 
     if (method === 'doc.applyTranslation') {
-      ensureSameDoc(doc, scannedDocument);
+      var scanned = scannedDocument;
+      ensureSameDoc(doc, scanned);
       ensureWritableDoc(app, doc);
       var unit = unitMap[params.unitId];
       var pl = params.payload || {};
@@ -701,7 +739,7 @@
       var origRng = unit.range;
       var raw = String(origRng.Text || '');
       if (raw !== unit.source) {
-        throw new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
+        throw sourceChanged();
       }
 
       return withDocBatch(app, doc, '写入段落译文', function () {
@@ -721,11 +759,16 @@
         var tagId = Date.now().toString(36) + Math.floor(Math.random() * 10000).toString(36);
 
         function checkWrite() {
-          if (unitMap[params.unitId] !== unit || String(origRng.Text || '') !== raw ||
+          // SetRange and the tracking toggle can both dispatch host events.
+          ensureWritableDoc(app, doc);
+          if (String(origRng.Text || '') !== raw ||
               Number(origRng.Start) !== origStart || Number(origRng.End) !== origEnd) {
-            throw new Error('原文已修改，请重新扫描 / Source changed. Rescan document.');
+            throw sourceChanged();
           }
-          getBatchDoc(batch, scannedDocument);
+          getBatchDoc(batch, scanned);
+          if (scannedDocument !== scanned || unitMap[params.unitId] !== unit) {
+            throw new Error('扫描已过期，请重试。 / Scan expired. Please retry.');
+          }
         }
 
         if (pl.placement === 'replace') {
@@ -797,18 +840,33 @@
     }
 
     if (method === 'doc.restoreOriginal') {
-      ensureWritableDoc(app, doc);
+      var restoreTarget = identifyDocument(doc);
+      function checkRestore() {
+        ensureWritableDoc(app, doc);
+        getBatchDoc(batch, restoreTarget);
+      }
+      checkRestore();
       // Pre-probe safe deletion ranges BEFORE UndoRecord & mutations (WPS crash safety)
       var plan = buildSafeDeletePlan(doc, TR_PREFIX, ORIG_PREFIX);
+      checkRestore();
       return withDocBatch(app, doc, '一键还原原文', function () {
         var prevShow = false;
         try { prevShow = !!doc.Bookmarks.ShowHidden; doc.Bookmarks.ShowHidden = true; } catch (e) { }
         try {
-          getBookmarks(doc, ORIG_PREFIX).forEach(function (b) { try { b.Range.Font.Hidden = 0; } catch (e) { } });
-          var removed = executeDeletePlan(doc, plan);
-          getBookmarks(doc, ORIG_PREFIX).map(function (b) { return String(b.Name); }).forEach(function (n) {
-            try { if (doc.Bookmarks.Exists(n)) doc.Bookmarks.Item(n).Delete(); } catch (e) { }
+          checkRestore();
+          getBookmarks(doc, ORIG_PREFIX).forEach(function (b) {
+            var font = b.Range.Font;
+            checkRestore();
+            font.Hidden = 0;
           });
+          var removed = executeDeletePlan(doc, plan, checkRestore);
+          getBookmarks(doc, ORIG_PREFIX).map(function (b) { return String(b.Name); }).forEach(function (n) {
+            if (!doc.Bookmarks.Exists(n)) return;
+            var bm = doc.Bookmarks.Item(n);
+            checkRestore();
+            bm.Delete();
+          });
+          checkRestore();
           return { ok: true, removed: removed };
         } finally {
           try { doc.Bookmarks.ShowHidden = prevShow; } catch (e) { }
@@ -863,22 +921,27 @@
 
     if (method === 'doc.getSelectionText') {
       var selTxt = '';
+      var selectionDoc = identifyDocument(doc);
       try {
         if (Number(app.Selection.End) > Number(app.Selection.Start)) {
           selTxt = cleanText(app.Selection.Text);
         }
       } catch (e) { selTxt = ''; }
+      getBatchDoc(batch, selectionDoc);
       return { text: selTxt };
     }
 
     if (method === 'doc.insertAtCursor') {
+      var insertDoc = identifyDocument(doc);
       ensureWritableDoc(app, doc);
       if (params.text) {
+        var cursor = app.Selection.Range.Duplicate;
+        cursor.Collapse(0);
         return withDocBatch(app, doc, '插入译文', function () {
-          var rng = app.Selection.Range.Duplicate;
-          rng.Collapse(0);
-          rng.Text = sanitizeParagraphText(params.text);
-          try { rng.Collapse(0); rng.Select(); } catch (e) { }
+          ensureWritableDoc(app, doc);
+          getBatchDoc(batch, insertDoc);
+          cursor.Text = sanitizeParagraphText(params.text);
+          try { ensureSameDoc(getActiveDoc().doc, insertDoc); cursor.Collapse(0); cursor.Select(); } catch (e) { }
           return { ok: true };
         });
       }
@@ -894,10 +957,15 @@
       }
       var selected = sel.Range.Duplicate;
       trimRangeEnd(selected, String(selected.Text || ''));
+      var selectedText = String(selected.Text || '');
       return withDocBatch(app, doc, '替换选中译文', function () {
-        ensureSameDoc(getActiveDoc().doc, originalDoc);
+        ensureWritableDoc(app, doc);
+        if (String(selected.Text || '') !== selectedText) {
+          throw sourceChanged();
+        }
+        getBatchDoc(batch, originalDoc);
         selected.Text = sanitizeParagraphText(params.text || '');
-        try { selected.Select(); } catch (e) { }
+        try { ensureSameDoc(getActiveDoc().doc, originalDoc); selected.Select(); } catch (e) { }
         return { ok: true };
       });
     }
@@ -908,6 +976,7 @@
   root.WpsTranslateHost = {
     invoke: invoke,
     checkBatchRequest: checkBatchRequest,
+    captureDocument: function () { return identifyDocument(getActiveDoc().doc); },
     activeDocumentId: function () { return documentId(getActiveDoc().doc); }
   };
 })(typeof globalThis !== 'undefined' ? globalThis : window);

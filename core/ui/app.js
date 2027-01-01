@@ -636,6 +636,19 @@
     setStatus(i18n.getLang() === 'zh-CN' ? '正在中止翻译...' : 'Stopping translation...', 'err');
   }
 
+  // Capture the WPS document synchronously. Either a confirmation dialog or
+  // the first deferred bridge call can give the host time to activate a file.
+  function pinDocument(context) {
+    if (bridge.hostType !== 'wps-js') return true;
+    try {
+      context.target = window.WpsTranslateHost.captureDocument();
+      return true;
+    } catch (err) {
+      setStatus(err.message, 'err');
+      return false;
+    }
+  }
+
   function startTranslation(selectionOnly, retryUnits) {
     if (!state.initialized || state.running) return;
     var isZh = i18n.getLang() === 'zh-CN';
@@ -643,6 +656,8 @@
     if (!profileRef) { setStatus('No API profile selected', 'err'); return; }
     var profile = JSON.parse(JSON.stringify(profileRef));
 
+    var batch = { aborted: false, runner: null };
+    if (!pinDocument(batch)) return;
     var placement = $('selPlacement').value;
     if (placement === 'replace') {
       if (typeof window.confirm !== 'function') {
@@ -666,7 +681,6 @@
       $('failedLogBox').innerHTML = '';
     }
     var trigger = retryUnits ? $('btnRetryFailed') : $(selectionOnly ? 'btnTranslateSel' : 'btnTranslateAll');
-    var batch = { aborted: false, runner: null };
     state.batch = batch;
     setRunningUI(true, trigger);
     setStatus(i18n.t('statusScanning'));
@@ -920,11 +934,13 @@
         setStatus(isZh ? '无法确认还原，未更改文档。' : 'Cannot confirm restoration. Document unchanged.', 'err');
         return;
       }
+      var context = {};
+      if (!pinDocument(context)) return;
       if (!window.confirm(isZh ? '确认一键清除当前文档中的所有译文并恢复原文？' : 'Remove all translations and restore original document?')) {
         setStatus(isZh ? '已取消还原，未更改文档。' : 'Restoration cancelled. Document unchanged.');
         return;
       }
-      bridge.call('doc.restoreOriginal', {}).then(function (r) {
+      bridge.call('doc.restoreOriginal', {}, context).then(function (r) {
         highlightViewBtn('bilingual');
         var rm = (r && r.removed) || 0;
         setStatus(isZh ? ('文档已还原（清除 ' + rm + ' 段译文）') : ('Document restored (' + rm + ' removed)'), 'ok');
@@ -935,7 +951,9 @@
     $('btnGrabSelection').onclick = function () {
       var isZh = i18n.getLang() === 'zh-CN';
       var revision = state.helperRevision;
-      bridge.call('doc.getSelectionText', {}).then(function (r) {
+      var context = {};
+      if (!pinDocument(context)) return;
+      bridge.call('doc.getSelectionText', {}, context).then(function (r) {
         if (revision !== state.helperRevision) return;
         var txt = (r && r.text) || '';
         if (!txt) { setStatus(isZh ? '文档当前未选中文本' : 'No text selected in document', 'err'); return; }
@@ -966,17 +984,19 @@
       else { $('txtHelperDst').select(); document.execCommand('copy'); }
       setStatus(i18n.getLang() === 'zh-CN' ? '已复制译文' : 'Translation copied', 'ok');
     };
-    $('btnInsertCursor').onclick = function () {
+    function writeHelperResult(method, zh, en) {
       var v = $('txtHelperDst').value;
       if (!v) return;
-      bridge.call('doc.insertAtCursor', { text: v }).then(function () { setStatus(i18n.getLang() === 'zh-CN' ? '已插入光标处' : 'Inserted at cursor', 'ok'); })
+      var context = {};
+      if (!pinDocument(context)) return;
+      bridge.call(method, { text: v }, context).then(function () { setStatus(i18n.getLang() === 'zh-CN' ? zh : en, 'ok'); })
         .catch(function (e) { setStatus(e.message, 'err'); });
+    }
+    $('btnInsertCursor').onclick = function () {
+      writeHelperResult('doc.insertAtCursor', '已插入光标处', 'Inserted at cursor');
     };
     $('btnReplaceSelection').onclick = function () {
-      var v = $('txtHelperDst').value;
-      if (!v) return;
-      bridge.call('doc.replaceSelection', { text: v }).then(function () { setStatus(i18n.getLang() === 'zh-CN' ? '已替换文档选中文本' : 'Selection replaced', 'ok'); })
-        .catch(function (e) { setStatus(e.message, 'err'); });
+      writeHelperResult('doc.replaceSelection', '已替换文档选中文本', 'Selection replaced');
     };
 
     // Engines tab

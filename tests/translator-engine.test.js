@@ -398,6 +398,30 @@ describe('Batch cancellation', () => {
   const response = text => ({ status: 200, body: JSON.stringify([{ translations: [{ text }] }]) });
   const tick = () => new Promise(resolve => setImmediate(resolve));
 
+  it('resumes after a long run of translated and smart-skipped paragraphs without overflowing the stack', async () => {
+    const skipped = Array.from({ length: 15000 }, (_, id) => id % 2 ?
+      { id, alreadyTranslated: true, text: 'Already translated' } : { id, text: '12345' });
+    let sent = 0;
+    const writes = [];
+    const runner = Queue.createTranslationRunner({
+      httpRequest: async () => { sent++; return response('Fresh'); },
+      applyTranslation: unit => writes.push(unit.id)
+    });
+    const stats = await runner.run(skipped.concat(units('last')), { ...config, smartSkip: true, concurrency: 1 });
+    assert.deepEqual([stats.done, stats.skipped, stats.translated, stats.failed, sent], [15001, 15000, 1, 0, 1]);
+    assert.deepEqual(writes, ['last']);
+  });
+
+  it('lets an abort event interrupt a long resume pass before sending the next paragraph', async () => {
+    const runner = Queue.createTranslationRunner({ httpRequest: assert.fail, applyTranslation: assert.fail });
+    const skipped = Array(15000).fill({ text: 'Already translated', alreadyTranslated: true });
+    const stats = await runner.run(skipped.concat(units('last')), { ...config, concurrency: 2 }, {
+      onProgress(progress) { if (progress.done === 1) setTimeout(() => runner.abort(), 0); }
+    });
+    assert.ok(stats.aborted && stats.done > 0 && stats.done < skipped.length);
+    assert.deepEqual([stats.failed, stats.translated, stats.skipped], [0, 0, stats.done]);
+  });
+
   it('never retries or counts an aborted request as a failed paragraph', async () => {
     let sent = 0;
     const runner = Queue.createTranslationRunner({
@@ -462,6 +486,8 @@ describe('Batch cancellation', () => {
         require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve(path), 'utf8'), context);
       }
       hostBridge = context.DocTranslatorBridge.createBridge();
+      window.WpsTranslateHost = context.WpsTranslateHost;
+      bridge.hostType = hostBridge.hostType;
       return hostBridge;
     }
     const bridge = {
@@ -850,7 +876,8 @@ describe('Batch cancellation', () => {
     p.connectWps(app);
     p.get('btnTranslateSel').onclick();
     await tick();
-    assert.ok(p.calls.includes('doc.scanUnits'));
+    assert.ok(p.calls.includes('doc.checkWritable'));
+    assert.ok(!p.calls.includes('doc.scanUnits'));
     assert.match(p.get('statusText').textContent, /无法确认原窗口/);
     assert.equal(p.get('btnTranslateSel').disabled, false);
     assert.deepEqual(p.calls.filter(method => ['http.request', 'doc.beginUndoGroup', 'doc.applyTranslation'].includes(method)), []);
@@ -882,6 +909,42 @@ describe('Batch cancellation', () => {
       assert.deepEqual(actions, []);
     }
   });
+
+  for (const invalid of ['FullName', 'DocID']) {
+    it('rejects a reused WPS DocID if the original ' + invalid + ' is no longer readable', async () => {
+      const p = panel();
+      const actions = [];
+      const a = fixture('A', actions);
+      let generation = 1;
+      const bridge = p.connectWps({
+        get ActiveDocument() {
+          const opened = generation;
+          const doc = { ...a };
+          Object.defineProperty(doc, invalid, { get() {
+            if (opened !== generation) throw new Error('Closed');
+            return a[invalid];
+          } });
+          return doc;
+        },
+        Selection: a.selection
+      });
+      const batch = {};
+      await bridge.call('doc.checkWritable', {}, batch);
+      const scan = await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false }, batch);
+      const unitId = scan.units[0].id;
+      generation++;
+      await assert.rejects(bridge.call('http.request', {
+        group: 'batch', request: { url: 'https://example.invalid/' }
+      }, batch), /Active document changed/);
+      await assert.rejects(bridge.call('doc.checkWritable', { retryUnitId: unitId }), /Active document changed/);
+      await assert.rejects(bridge.call('doc.selectUnit', { unitId }), /Active document changed/);
+      await assert.rejects(bridge.call('doc.applyTranslation', {
+        unitId, payload: { translatedText: 'Stale', placement: 'replace' }
+      }), /Active document changed/);
+      assert.equal(p.sent.length, 0);
+      assert.deepEqual(actions, []);
+    });
+  }
 
   it('blocks old units when the host reuses a window but invalidates the old document', async () => {
     const actions = [];
@@ -927,6 +990,30 @@ describe('Batch cancellation', () => {
     assert.equal((await bridge.call('doc.selectUnit', { unitId })).ok, false);
     assert.deepEqual(actions, []);
   });
+
+  for (const placement of ['below', 'above', 'replace']) {
+    it('rechecks WPS write protection after preparing a range for ' + placement, async () => {
+      const actions = [];
+      const doc = fixture('A', actions);
+      const app = { ActiveDocument: doc, Selection: doc.selection, ScreenUpdating: true };
+      const bridge = panel().connectWps(app);
+      const range = doc.Paragraphs.Item(1).Range;
+      const prepare = range.SetRange;
+      range.SetRange = function (start, end) {
+        prepare.call(this, start, end);
+        doc.ReadOnly = true;
+      };
+      const batch = {};
+      await bridge.call('doc.checkWritable', {}, batch);
+      const scan = await bridge.call('doc.scanUnits', { selectionOnly: true, includeRuns: false }, batch);
+      await assert.rejects(bridge.call('doc.applyTranslation', {
+        unitId: scan.units[0].id, payload: { translatedText: 'Late', placement }
+      }, batch), /Read-Only/);
+      assert.deepEqual(actions, []);
+      assert.equal(doc.contents(), 'Right A\r\x07');
+      assert.ok(doc.TrackRevisions && app.ScreenUpdating);
+    });
+  }
 
   it('rechecks source text after range preparation for every WPS placement', async () => {
     for (const placement of ['below', 'above', 'replace']) {
@@ -977,6 +1064,268 @@ describe('Batch cancellation', () => {
     p.get('btnRestore').onclick();
     assert.ok(!p.calls.includes('doc.restoreOriginal'));
   });
+
+  for (const action of ['replace', 'restore']) {
+    for (const change of ['switch', 'same-path reopen']) {
+      it('does not act on another WPS document after a ' + change + ' during ' + action + ' confirmation', async () => {
+        const p = panel();
+        await tick();
+        const events = [];
+        const original = fixture('A', events);
+        const other = fixture(change === 'switch' ? 'B' : 'A', events);
+        other.DocID = 'new';
+        const bookmark = {
+          Name: '_DT_TR_test', Range: other.Paragraphs.Item(1).Range,
+          Delete() { events.push('delete'); }
+        };
+        if (action === 'restore') other.Bookmarks = { Count: 1, Item: () => bookmark, Exists: name => name === bookmark.Name };
+        const app = {
+          ActiveDocument: original, ScreenUpdating: true,
+          get Selection() { events.push('selection'); return this.ActiveDocument.selection; },
+          UndoRecord: { StartCustomRecord() { events.push('start'); }, EndCustomRecord() { events.push('end'); } }
+        };
+        p.connectWps(app);
+        let confirmed = 0;
+        p.window.confirm = () => { confirmed++; app.ActiveDocument = other; return true; };
+        p.get('selPlacement').value = 'replace';
+        p.get(action === 'replace' ? 'btnTranslateSel' : 'btnRestore').onclick();
+        await tick();
+        assert.equal(confirmed, 1);
+        assert.deepEqual(events, []);
+        assert.equal(p.sent.length, 0);
+        assert.match(p.get('statusText').textContent, /活动文档已切换/);
+        assert.ok(!p.get('btnTranslateSel').disabled && original.TrackRevisions && other.TrackRevisions);
+      });
+    }
+  }
+
+  it('pins the WPS document before deferring the first writable check', async () => {
+    const p = panel();
+    await tick();
+    const actions = [];
+    const app = {
+      ActiveDocument: fixture('A', actions),
+      get Selection() { actions.push('selection'); return this.ActiveDocument.selection; }
+    };
+    p.connectWps(app);
+    p.get('btnTranslateSel').onclick();
+    app.ActiveDocument = fixture('B', actions);
+    await tick();
+    assert.deepEqual(actions, []);
+    assert.equal(p.sent.length, 0);
+    assert.match(p.get('statusText').textContent, /活动文档已切换/);
+  });
+
+  it('allows confirmed WPS replacement and restoration while the original document stays active', async () => {
+    const p = panel();
+    await tick();
+    const actions = [];
+    const doc = fixture('A', actions);
+    const app = {
+      ActiveDocument: doc, Selection: doc.selection, ScreenUpdating: true,
+      UndoRecord: { StartCustomRecord() { actions.push('start'); }, EndCustomRecord() { actions.push('end'); } }
+    };
+    p.connectWps(app);
+    let confirmed = 0;
+    p.window.confirm = () => { confirmed++; return true; };
+    p.get('selPlacement').value = 'replace';
+    p.get('btnTranslateSel').onclick();
+    await tick();
+    assert.equal(doc.contents(), 'translated\r\x07');
+    assert.equal(p.sent.length, 1);
+    p.get('btnRestore').onclick();
+    await tick();
+    assert.equal(confirmed, 2);
+    assert.match(p.get('statusText').textContent, /文档已还原/);
+    assert.deepEqual(actions, ['start', 'write A', 'end', 'start', 'end']);
+    assert.ok(doc.TrackRevisions && app.ScreenUpdating);
+  });
+
+  it('refuses to restore after the WPS document changes during bookmark inspection', async () => {
+    const p = panel();
+    await tick();
+    const events = [];
+    const a = fixture('A', events), b = fixture('B', events);
+    const app = { ActiveDocument: a, ScreenUpdating: true };
+    a.Bookmarks = {
+      get Count() { app.ActiveDocument = b; return 1; },
+      Item: () => ({ Name: '_DT_TR_test', Range: a.Paragraphs.Item(1).Range, Delete() { events.push('delete'); } }),
+      Exists: name => name === '_DT_TR_test'
+    };
+    p.connectWps(app);
+    p.window.confirm = () => true;
+    p.get('btnRestore').onclick();
+    await tick();
+    assert.match(p.get('statusText').textContent, /活动文档已切换/);
+    assert.deepEqual(events, []);
+    assert.equal(app.ActiveDocument, b);
+    assert.ok(a.TrackRevisions && b.TrackRevisions && app.ScreenUpdating);
+  });
+
+  for (const change of ['switch', 'read-only', 'edited', 'moved', 'none']) {
+    it('checks the live WPS bookmark just before clearing its translation: ' + change, async () => {
+      const p = panel();
+      await tick();
+      const events = [];
+      const a = fixture('A', events), b = fixture('B', events);
+      const range = a.Paragraphs.Item(1).Range.Duplicate;
+      range.End -= 2;
+      const prepare = range.SetRange;
+      range.SetRange = function (start, end) {
+        prepare.call(this, start, end);
+        if (change === 'switch') app.ActiveDocument = b;
+        if (change === 'read-only') a.ReadOnly = true;
+      };
+      const bookmark = {
+        Name: '_DT_TR_test', Range: range,
+        Delete() { events.push('delete'); }
+      };
+      a.Bookmarks = { Count: 1, ShowHidden: false, Item: () => bookmark, Exists: name => name === bookmark.Name };
+      const app = {
+        ActiveDocument: a, ScreenUpdating: true,
+        UndoRecord: {
+          StartCustomRecord() {
+            if (change === 'moved') range.Start++;
+            if (change === 'edited') range.Text = 'Altered';
+            events.push('start');
+          },
+          EndCustomRecord() { events.push('end'); }
+        }
+      };
+      const bridge = p.connectWps(app);
+      const restore = bridge.call('doc.restoreOriginal', {});
+      if (change === 'none') {
+        assert.equal((await restore).removed, 1);
+        assert.deepEqual(events, ['start', 'write A', 'delete', 'end']);
+        assert.equal(a.contents(), '\r\x07');
+      } else {
+        await assert.rejects(restore, /Active document changed|Read-Only|Source changed/);
+        assert.deepEqual(events, change === 'edited' ? ['write A', 'start', 'end'] : ['start', 'end']);
+        assert.equal(a.contents(), (change === 'edited' ? 'Altered' : 'Right A') + '\r\x07');
+      }
+      assert.equal(b.contents(), 'Right B\r\x07');
+      assert.ok(a.TrackRevisions && b.TrackRevisions && app.ScreenUpdating && !a.Bookmarks.ShowHidden);
+    });
+  }
+
+  for (const ending of ['\r', '\r\x07']) {
+    it('restores the final translation without clearing the ' + (ending.length === 1 ? 'document' : 'cell') + ' marker', async () => {
+      const p = panel();
+      await tick();
+      const doc = fixture('A', []);
+      const end = ending.length === 1 ? 14 : 13;
+      let text = 'Source\rTarget' + ending;
+      const font = { Hidden: 1 };
+      const bookmarks = [
+        { Name: '_DT_ORIG_id', Range: { Start: 0, End: 7, Font: font } },
+        { Name: '_DT_TR_id', Range: {
+          Start: 7, End: end, StoryLength: text.length, StoryType: 1,
+          get Duplicate() { return Object.create(this); },
+          SetRange(s, e) { this.Start = s; this.End = e; },
+          get Text() { return text.slice(this.Start, this.End); },
+          set Text(value) {
+            assert.equal(doc.TrackRevisions, false);
+            text = text.slice(0, this.Start) + value + text.slice(this.End);
+          }
+        } }
+      ];
+      bookmarks.forEach(item => { item.Delete = () => bookmarks.splice(bookmarks.indexOf(item), 1); });
+      doc.Bookmarks = {
+        ShowHidden: false, get Count() { return bookmarks.length; },
+        Item: key => typeof key === 'number' ? bookmarks[key - 1] : bookmarks.find(item => item.Name === key),
+        Exists: key => bookmarks.some(item => item.Name === key)
+      };
+      const bridge = p.connectWps({ ActiveDocument: doc });
+      assert.equal((await bridge.call('doc.restoreOriginal', {})).removed, 1);
+      assert.equal(text, 'Source' + ending);
+      assert.equal(font.Hidden, 0);
+      assert.equal(bookmarks.length, 0);
+      assert.ok(doc.TrackRevisions && !doc.Bookmarks.ShowHidden);
+    });
+  }
+
+  it('never fills the helper from a different WPS document after clicking Grab', async () => {
+    for (const when of ['before dispatch', 'during read', 'none']) {
+      const p = panel();
+      await tick();
+      const a = fixture('A', []), b = fixture('B', []);
+      const app = {
+        ActiveDocument: a,
+        Selection: { Start: 0, End: 7, get Text() {
+          if (when === 'during read') app.ActiveDocument = b;
+          return app.ActiveDocument.contents();
+        } }
+      };
+      p.connectWps(app);
+      p.get('chkGrabAutoTr').checked = false;
+      p.get('txtHelperSrc').value = 'Previous';
+      p.get('btnGrabSelection').onclick();
+      if (when === 'before dispatch') app.ActiveDocument = b;
+      await tick();
+      assert.equal(p.get('txtHelperSrc').value, when === 'none' ? 'Right A' : 'Previous');
+      if (when !== 'none') assert.match(p.get('statusText').textContent, /活动文档已切换/);
+      assert.equal(p.sent.length, 0);
+    }
+  });
+
+  it('preserves a manual edit while the WPS helper prepares a replacement', async () => {
+    const events = [];
+    const doc = fixture('A', events);
+    const range = doc.Paragraphs.Item(1).Range;
+    const app = {
+      ActiveDocument: doc, Selection: { Range: range, Start: 0, End: range.End },
+      UndoRecord: {
+        StartCustomRecord() { range.Text = 'Changed\r\x07'; },
+        EndCustomRecord() { events.push('end'); }
+      }
+    };
+    const bridge = panel().connectWps(app);
+    await assert.rejects(bridge.call('doc.replaceSelection', { text: 'Target' }), /Source changed/);
+    assert.deepEqual(events, ['write A', 'end']);
+    assert.equal(doc.contents(), 'Changed\r\x07');
+    assert.ok(doc.TrackRevisions);
+  });
+
+  for (const button of ['btnInsertCursor', 'btnReplaceSelection']) {
+    for (const change of ['switch before dispatch', 'switch during preparation', 'protected during preparation', 'none']) {
+      it('guards WPS helper ' + button + ' on ' + change, async () => {
+        const p = panel();
+        await tick();
+        const events = [];
+        const a = fixture('A', events), b = fixture('B', events);
+        let updating = true;
+        const app = {
+          ActiveDocument: a,
+          get Selection() {
+            const range = this.ActiveDocument.Paragraphs.Item(1).Range;
+            range.Collapse = function () { this.Start = this.End = 0; };
+            return { Range: range, Start: 0, End: range.End };
+          },
+          get ScreenUpdating() { return updating; },
+          set ScreenUpdating(value) {
+            updating = value;
+            if (!value && change === 'switch during preparation') this.ActiveDocument = b;
+            if (!value && change === 'protected during preparation') a.ProtectionType = 2;
+          }
+        };
+        p.connectWps(app);
+        p.get('txtHelperDst').value = 'Fresh';
+        p.get(button).onclick();
+        if (change === 'switch before dispatch') app.ActiveDocument = b;
+        await tick();
+        if (change === 'none') {
+          assert.deepEqual(events, ['write A', 'select A']);
+          assert.equal(a.contents(), button === 'btnInsertCursor' ? 'FreshRight A\r\x07' : 'Fresh\r\x07');
+        } else {
+          assert.deepEqual(events, []);
+          assert.match(p.get('statusText').textContent, /活动文档已切换|编辑保护/);
+          assert.equal(a.contents(), 'Right A\r\x07');
+        }
+        assert.equal(b.contents(), 'Right B\r\x07');
+        assert.ok(updating && a.TrackRevisions && b.TrackRevisions);
+      });
+    }
+  }
 
   it('loads preferences before a cold-start ribbon translation and consumes both copies once', async () => {
     const p = panel('secrets.load', 'translateAll');

@@ -87,16 +87,17 @@ Windows WPS 默认直接调用按钮绑定的 `OnTogglePane`，输出 `WPS ribbo
 python3 tests/prepare-wps-jsapi-smoke.py --stage "$HOME"
 ```
 
-**在另一台电脑验收**时，可先在开发机生成便携包。输出文件须为新文件。将 ZIP 带到目标机器后，无需下载依赖或解压，在目标机执行第二条命令。
+**在另一台电脑验收**时，先在开发机生成便携包。输出文件须为新文件。第二条命令是可选的模拟自检，需要 Python 3 和 Node.js 22 或更新版本。它在临时目录生成并运行测试插件，不会启动 WPS 或安装加载项。将 ZIP 和校验值带到目标机，核对 SHA-256 后在独立账户执行第三条命令，无须 Node.js 或解压。
 
 ```bash
 python3 tests/prepare-wps-jsapi-smoke.py --bundle DtJsapiSmoke.zip
+python3 DtJsapiSmoke.zip --self-test
 python3 DtJsapiSmoke.zip --stage "$HOME"
 ```
 
 `--stage` 仅在测试账户中创建新的 `jsaddons`。已有插件目录或目录经过链接时，程序停止。使用输出路径下的 `A/fixture.docx`，依次验证「核对文档」和「屏蔽 DocID」，两轮之间关闭合成文档且不保存。
 
-`[BLOCKED]` 表示无法确认原窗口，已验证安全停止，未完成实机验收。每轮 `[PASS]` 都应记录模拟直连和模拟代理各 1 次，实际翻译服务请求 0 次。在 B 活动和同路径重开 A 后，分别拦截旧批次的后续请求、写入、定位、重试和撤销组。重新扫描后仅更新 A 的右侧单元格。
+`[BLOCKED]` 表示无法确认原窗口，已验证安全停止，未完成实机验收。每轮 `[PASS]` 应记录 4 次模拟请求，实际翻译服务请求 0 次。扫描三段，并发数设为 2，先发 2 条直连请求，切到 B 后才返回首条，切回 A 再返回另一条。第三条未发且迟到写入 0 段。然后用模拟代理重试，发出 1 条后关闭 A 并原路径重开。两条排队请求均未发，旧段落不能写入、定位、重试或开启撤销组。重新扫描后再发 1 条直连请求，仅更新 A 的右侧单元格。
 
 开发机可用 `python3 tests/test_wps_jsapi_kit.py` 检查离线包、路径保护及生成的插件。该回归需要 Node 22 和 Python 3，使用模拟宿主，不会启动 WPS。
 

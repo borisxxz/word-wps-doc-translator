@@ -1,5 +1,5 @@
 // Used only by prepare-wps-jsapi-smoke.py in a disposable WPS profile.
-/* global fixtureRoot, loadAdapter, loadBridge */
+/* global fixtureRoot, loadAdapter, loadQueue, loadBridge */
 (function () {
   'use strict';
   let busy = false;
@@ -44,6 +44,79 @@
     return /Active document changed/.test(error && error.message);
   }
 
+  function wait() {
+    return new Promise(resolve => setTimeout(resolve, 80));
+  }
+
+  // Use the actual task pane queue and bridge. Control only the fetch replies,
+  // keeping requests pending until the requested host transition is visible.
+  async function runQueue(host, units, context, options) {
+    const { slots, proxy, interrupt, resume, beforeWrite } = options;
+    const endpoint = 'https://service.invalid/';
+    const proxyUrl = proxy ? 'https://proxy.invalid/' : '';
+    const replies = [];
+    let sent = 0, attempts = 0, writeAttempts = 0, finished = 0;
+    const bridge = loadBridge(host, async (url, init) => {
+      ++sent;
+      check(sent <= slots, '文档变化后仍在发送旧批次的请求。');
+      const body = proxy ? JSON.parse(init.body).body : init.body;
+      check(url === (proxyUrl || endpoint) && JSON.parse(body).text === units[sent - 1].text,
+        '模拟请求与测试段落不符。');
+      const text = await new Promise(resolve => replies.push(resolve));
+      return { status: 200, text: async () => text, json: async () => ({ status: 200, body: text }) };
+    });
+    const runner = loadQueue().createTranslationRunner({
+      httpRequest(request) {
+        ++attempts;
+        return bridge.call('http.request', { group: 'batch', request, corsProxyUrl: proxyUrl }, context);
+      },
+      applyTranslation(unit, payload) {
+        ++writeAttempts;
+        if (beforeWrite) beforeWrite();
+        return bridge.call('doc.applyTranslation', { unitId: unit.id, payload }, context);
+      }
+    });
+    const run = runner.run(units, {
+      profile: { type: 'custom-http', baseUrl: endpoint }, sourceLang: 'en', targetLang: 'zh-CN',
+      concurrency: slots, placement: 'replace', retries: 0, preserveInline: false, smartSkip: false
+    }, { onProgress: stats => { finished = stats.done; } });
+
+    async function until(ready) {
+      for (let i = 0; i < 100 && !ready() && sent <= slots && finished < units.length; i++) await wait();
+      check(sent <= slots, '文档变化后仍在发送旧批次的请求。');
+      check(ready(), '队列未按预期完成，请检查模拟请求和回复。');
+    }
+    try {
+      await until(() => replies.length === slots);
+      if (interrupt) await interrupt();
+      replies[0](interrupt ? 'Late' : 'Fresh');
+      if (resume) {
+        // One reply and one queued paragraph must be refused in B. Only
+        // then can the second pending reply arrive back in A.
+        await until(() => finished === 2);
+        await resume();
+        replies[1]('Later');
+      }
+      await until(() => finished === units.length);
+      const stats = await run;
+      check(attempts === units.length && sent === slots && writeAttempts === slots && !stats.aborted,
+        '排队请求或尝试回写的次数不符。');
+      if (interrupt) {
+        check(stats.translated === 0 && stats.failed === units.length &&
+          stats.failedUnits.every(item => /Active document changed/.test(item.error)),
+          '未按文档身份拦截所有旧段落。');
+      } else {
+        check(stats.translated === 1 && stats.failed === 0, '重新扫描后的写入被拒绝。');
+      }
+      return stats;
+    } finally {
+      // Never let a delayed reply outlive a failed run or a closed fixture.
+      runner.abort();
+      replies.forEach(reply => reply('Cancelled'));
+      await run;
+    }
+  }
+
   async function exercise(mask, report) {
     const app = window.wps && typeof wps.WpsApplication === 'function' ? wps.WpsApplication() : window.Application;
     const aPath = fixtureRoot + '/A/fixture.docx';
@@ -62,12 +135,12 @@
     check(!mask || !hasId, '未能屏蔽 DocID。');
     report.mode += ' DocID=' + (hasId ? 'present' : 'absent');
     report.windows = 'Hwnd(doc/app)=' + windowStatus(a, aPath) + '/' + windowStatus(app, aPath);
-    const batch = {};
+    const batch = { target: host.captureDocument() };
     const invoke = (method, params, context) => host.invoke('doc.' + method, params || {}, context);
     const scan = context => {
       const units = invoke('scanUnits', { body: true, tables: true, includeRuns: false }, context).units;
       check(units.length === 3 && units[2].text === 'Right A', '扫描结果与测试表格不符。');
-      return units[2].id;
+      return units;
     };
     const write = (unitId, text) => invoke('applyTranslation', {
       unitId, payload: { translatedText: text, placement: 'replace' }
@@ -81,18 +154,20 @@
     };
     async function active(path, count) {
       for (let i = 0; i < 100; i++) {
-        await new Promise(resolve => setTimeout(resolve, 80));
+        await wait();
         if (app.Documents.Count === count && app.ActiveDocument && app.ActiveDocument.FullName === path) return;
       }
       check(false, '文档数量或活动文档不符，请关闭其他文档后重试。');
     }
 
     report.phase = '扫描 A';
-    check(invoke('checkWritable', {}, batch).ok, '测试文档为只读，请使用可编辑的副本。');
     const stable = !mask && batch.target.doc === app.ActiveDocument;
     const unverified = !hasId && !stable && !batch.target.handle;
-    let unitId;
-    try { unitId = scan(batch); } catch (error) {
+    let units;
+    try {
+      check(invoke('checkWritable', {}, batch).ok, '测试文档为只读，请使用可编辑的副本。');
+      units = scan(batch);
+    } catch (error) {
       if (!unverified || !identityError(error)) throw error;
       // An unsupported host must stop before opening B or writing anything.
       check(app.Documents.Count === 1 && pristine(app.ActiveDocument, 'A'), '拦截后 A 的状态已变化。');
@@ -100,75 +175,81 @@
         '\n无法确认原窗口，扫描已停止。A 未变，B 未打开，写入 0 段。本轮未完成切换与重开验收。';
     }
     check(!unverified, '无法确认原窗口，扫描却返回了段落。');
-    // Change the active document while a real bridge request is waiting for
-    // its in-memory response. Any subsequent fetch is a test failure.
-    async function checkPending(context, useProxy, changeDocument) {
-      let sent = 0;
-      // Keep the undo probe independent of a failed request's batch state.
-      const undoBatch = {};
-      check(invoke('checkWritable', {}, undoBatch).ok, '测试文档已无法编辑。');
-      const bridge = loadBridge(host, async () => {
-        check(++sent === 1, '文档变化后仍在发送旧批次的请求。');
-        await changeDocument();
-        return {
-          status: 200,
-          text: async () => 'Late',
-          json: async () => ({ status: 200, body: 'Late' })
-        };
-      });
-      const send = () => bridge.call('http.request', {
-        group: 'batch', request: { url: 'https://service.invalid/', body: 'Synthetic' },
-        corsProxyUrl: useProxy ? 'https://proxy.invalid/' : ''
-      }, context);
-      const reply = await send();
-      check(sent === 1 && reply.body === 'Late', '未收到预期的模拟回复。');
-      await reject('后续请求', send);
-      await reject('写入', () => write(unitId, reply.body));
-      await reject('定位', () => invoke('selectUnit', { unitId }));
-      await reject('重试', () => invoke('checkWritable', { retryUnitId: unitId }));
-      try { await reject('撤销组', () => invoke('beginUndoGroup', {}, undoBatch)); }
-      finally { invoke('endUndoGroup'); }
+    const unitId = units[2].id;
+    // Also probe each command on its own. Reusing the rejected queue's
+    // context would only exercise its remembered error.
+    function staleCommands() {
+      const independent = { target: host.captureDocument() };
+      check(invoke('checkWritable', { retryUnitId: unitId }, independent).ok, '测试文档已无法编辑。');
+      return async () => {
+        await reject('写入', () => write(unitId, 'Late'));
+        await reject('定位', () => invoke('selectUnit', { unitId }));
+        await reject('重试', () => invoke('checkWritable', { retryUnitId: unitId }));
+        try { await reject('撤销组', () => invoke('beginUndoGroup', {}, independent)); }
+        finally { invoke('endUndoGroup'); }
+      };
     }
 
-    report.phase = '切到同名的 B';
+    report.phase = '三段并发期间切到同名的 B';
+    const blockedInB = staleCommands();
     let b;
-    await checkPending(batch, false, async () => {
-      b = app.Documents.Open(bPath, false, false, false);
-      await active(bPath, 2);
-      check(pristine(b, 'B') && pristine(a, 'A'), '测试文档已变化，请重新生成 A 和 B。');
+    const first = await runQueue(host, units, batch, {
+      slots: 2,
+      async interrupt() {
+        check(app.Documents.Count === 1 && pristine(app.ActiveDocument, 'A'), '打开 B 前测试文档已变化。');
+        b = app.Documents.Open(bPath, false, false, false);
+        await active(bPath, 2);
+        check(pristine(b, 'B') && pristine(a, 'A'), '测试文档已变化，请重新生成 A 和 B。');
+        await blockedInB();
+      },
+      async resume() {
+        check(app.ActiveDocument.FullName === bPath && pristine(a, 'A') && pristine(b, 'B'), '切换后文档发生了变化。');
+        report.phase = '切回 A 后接收第二条迟到回复';
+        a.Activate();
+        await active(aPath, 2);
+      }
     });
-    check(app.ActiveDocument.FullName === bPath && pristine(a, 'A') && pristine(b, 'B'), '切换后文档发生了变化。');
-
+    check(pristine(a, 'A') && pristine(b, 'B'), '切回 A 后旧批次仍在写入。');
     report.phase = '切回 A 并定位';
-    a.Activate();
-    await active(aPath, 2);
     check(invoke('selectUnit', { unitId }).ok && app.Selection.Text.startsWith('Right A'), '无法定位原段落。');
     check(pristine(a, 'A') && pristine(b, 'B') && app.ActiveDocument.FullName === aPath,
       '文档状态已变化，已停止关闭 A。');
 
     report.phase = '重试期间同路径重开 A';
-    const retry = {};
-    check(invoke('checkWritable', { retryUnitId: unitId }, retry).ok, '切回 A 后无法重试。');
+    const retry = { target: host.captureDocument() };
+    const failed = first.failedUnits.map(item => item.unit);
+    check(invoke('checkWritable', { retryUnitId: failed[0].id }, retry).ok, '切回 A 后无法重试。');
+    const blockedAfterReopen = staleCommands();
     let reopened;
-    await checkPending(retry, true, async () => {
-      check(app.Documents.Count === 2 && pristine(a, 'A') && pristine(b, 'B') && app.ActiveDocument.FullName === aPath,
-        '文档状态已变化，已停止关闭 A。');
-      a.Close(0);
-      await active(bPath, 1);
-      reopened = app.Documents.Open(aPath, false, false, false);
-      await active(aPath, 2);
-      check(pristine(reopened, 'A') && pristine(b, 'B'), '重开后文档与测试样本不符。');
+    await runQueue(host, failed, retry, {
+      slots: 1, proxy: true,
+      async interrupt() {
+        check(app.Documents.Count === 2 && pristine(a, 'A') && pristine(b, 'B') && app.ActiveDocument.FullName === aPath,
+          '文档状态已变化，已停止关闭 A。');
+        a.Close(0);
+        await active(bPath, 1);
+        reopened = app.Documents.Open(aPath, false, false, false);
+        await active(aPath, 2);
+        check(pristine(reopened, 'A') && pristine(b, 'B'), '重开后文档与测试样本不符。');
+        await blockedAfterReopen();
+      }
     });
-    check(app.ActiveDocument.FullName === aPath && pristine(reopened, 'A') && pristine(b, 'B'),
-      '重开后旧操作改变了文档。');
 
+    function checkReopened() {
+      check(app.Documents.Count === 2 && app.ActiveDocument.FullName === aPath && pristine(reopened, 'A') && pristine(b, 'B'),
+        '重开后的测试文档已变化。');
+    }
+    checkReopened();
     report.phase = '重新扫描并写入 A';
-    check(write(scan(), 'Fresh').ok, '重新扫描后的写入被拒绝。');
+    const fresh = { target: host.captureDocument() };
+    check(invoke('checkWritable', {}, fresh).ok, '重新打开的 A 已无法编辑。');
+    await runQueue(host, [scan(fresh)[2]], fresh, { slots: 1, beforeWrite: checkReopened });
     check(app.ActiveDocument.FullName === aPath && reopened.Content.Text === original('A').replace('Right A', 'Fresh') &&
       pristine(b, 'B'), '写入结果与目标单元格不符。');
     return '[PASS] ' + report.mode + '\n' + report.windows +
-      '\n模拟请求 2 次，未连接翻译服务。' +
-      '\n切到 B 和重开 A 后，旧批次均未再发送请求，写入 0 段。重新扫描后仅写入 A 的右侧单元格 1 段。' +
+      '\n模拟请求 4 次，真实翻译服务请求 0 次。' +
+      '\n三段并发 2 次直连，切到 B 再切回 A 写入 0 段。' +
+      '\n重试 1 次代理，同路径重开后写入 0 段。重新扫描 1 次直连，仅写入 A 的右侧单元格 1 段。' +
       '\n请关闭两份文档，不保存。';
   }
 

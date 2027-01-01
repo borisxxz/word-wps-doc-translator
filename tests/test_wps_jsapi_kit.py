@@ -17,6 +17,12 @@ from zipfile import ZipFile
 TESTS = Path(__file__).resolve().parent
 PREPARE = TESTS / "prepare-wps-jsapi-smoke.py"
 PLUGIN = "DtJsapiSmoke_1.0.0"
+SCRIPTS = (
+    "wps-js/wps-translate-adapter.js", "core/src/bridge/host-bridge.js", "tests/wps-jsapi-smoke.js",
+    "core/src/engine/crypto-sign.js", "core/src/engine/smart-skip.js", "core/src/engine/inline-tags.js",
+    "core/src/engine/glossary.js", "core/src/engine/chunker.js", "core/src/providers/providers.js",
+    "core/src/engine/translator-queue.js",
+)
 
 
 class WpsJsapiKit(unittest.TestCase):
@@ -36,12 +42,17 @@ class WpsJsapiKit(unittest.TestCase):
         return Path(result.stdout.strip()).resolve()
 
     def test_archive_and_fixtures(self):
+        second = self.launch(PREPARE, "--bundle", self.root / "repeat.zip")
+        self.assertEqual(second.read_bytes(), self.kit.read_bytes())
         with ZipFile(self.kit) as archive:
-            self.assertEqual(set(archive.namelist()), {
-                "__main__.py", "README.md", "wps-js/wps-translate-adapter.js", "tests/wps-jsapi-smoke.js",
-                "core/src/bridge/host-bridge.js",
-            })
+            sources = {"__main__.py": PREPARE, "README.md": TESTS.parent / "docs/wps-jsapi-smoke.md"}
+            sources.update({name: TESTS.parent / name for name in (*SCRIPTS, "tests/wps-jsapi-host.cjs")})
+            self.assertCountEqual(archive.namelist(), sources)
             self.assertIsNone(archive.testzip())
+            for name, source in sources.items():
+                entry = archive.getinfo(name)
+                self.assertEqual((entry.create_system, entry.external_attr >> 16), (3, 0o100644))
+                self.assertEqual(archive.read(name), source.read_text(encoding="utf-8").encode("utf-8"))
             archive.extractall(self.root / "unpacked")
         scripts = (PREPARE, self.kit, self.root / "unpacked/__main__.py")
         labs = {self.launch(script, self.root) for script in scripts}
@@ -69,7 +80,8 @@ class WpsJsapiKit(unittest.TestCase):
                              ["TestNative", "TestWithoutDocID"])
             payload = (plugin / "test.js").read_text(encoding="utf-8")
             self.assertIn("var fixtureRoot = " + json.dumps(lab.as_posix()) + ";", payload)
-            for name in ("wps-js/wps-translate-adapter.js", "core/src/bridge/host-bridge.js", "tests/wps-jsapi-smoke.js"):
+            self.assertNotIn("node:test", payload)
+            for name in SCRIPTS:
                 self.assertIn((TESTS.parent / name).read_text(encoding="utf-8"), payload)
 
     def test_no_overwrite(self):
@@ -107,10 +119,60 @@ class WpsJsapiKit(unittest.TestCase):
                 self.assertEqual(registration.read_bytes(), b"preserve existing profile")
                 self.assertEqual(list(home.glob("dt-jsapi-*")), [lab])
 
+    def run_check(self, script, *extra, node=True, expected=0):
+        home = self.root / "self test [临时]"
+        home.mkdir(exist_ok=True)
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), TMPDIR=str(home),
+                   TMP=str(home), TEMP=str(home))
+        if not node:
+            env["PATH"] = str(home)
+        result = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", script, "--self-test", *extra],
+            env=env, cwd=self.root, capture_output=True, encoding="utf-8", timeout=75,
+        )
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertEqual(list(home.iterdir()), [], "The self-test must not stage add-ins or leave test files")
+        if expected:
+            self.assertNotIn("[PASS] JSAPI", result.stdout)
+        else:
+            self.assertIn("[PASS] JSAPI", result.stdout)
+        return result
+
     def test_generated_plugin_with_mock_wps(self):
-        lab = self.launch(self.kit, self.root)
-        subprocess.run(["node", TESTS / "wps-jsapi-host.cjs", lab / "jsaddons" / PLUGIN / "test.js"],
-                       cwd=self.root, check=True, timeout=30)
+        with ZipFile(self.kit) as package:
+            package.extractall(self.root / "unpacked")
+        for script in (PREPARE, self.kit, self.root / "unpacked/__main__.py"):
+            with self.subTest(script=script):
+                self.run_check(script)
+
+    def test_self_test_is_separate_from_installation(self):
+        for args in (("--stage",), (str(self.root),)):
+            self.run_check(self.kit, *args, expected=2)
+        missing = self.run_check(self.kit, node=False, expected=1)
+        self.assertIn("Node.js", missing.stderr)
+        # Ordinary fixture generation must remain available without Node.
+        with patch.dict(os.environ, PATH=str(self.root)):
+            self.assertTrue(self.launch(self.kit, self.root).is_dir())
+
+    def test_incomplete_or_broken_queue_cannot_pass_self_test(self):
+        target = "core/src/engine/translator-queue.js"
+        for name, content in (("missing", None), ("broken", b"throw new Error('broken queue');")):
+            bad = self.root / (name + ".zip")
+            with ZipFile(self.kit) as src, ZipFile(bad, "x") as dst:
+                for entry in src.namelist():
+                    if entry != target:
+                        dst.writestr(entry, src.read(entry))
+                    elif content is not None:
+                        dst.writestr(entry, content)
+            result = self.run_check(bad, expected=1)
+            self.assertIn("缺少文件" if content is None else "模拟自检失败", result.stderr)
+
+    def test_empty_mock_cannot_claim_success(self):
+        with ZipFile(self.kit) as package:
+            package.extractall(self.root / "unpacked")
+        (self.root / "unpacked/tests/wps-jsapi-host.cjs").write_bytes(b"")
+        result = self.run_check(self.root / "unpacked/__main__.py", expected=1)
+        self.assertIn("模拟自检失败", result.stderr)
 
     @unittest.skipUnless(os.name == "posix", "Uses native POSIX symlinks")
     def test_stage_rejects_links(self):

@@ -136,6 +136,33 @@ async function checkPendingSelection(page, entry) {
   }
 }
 
+async function checkConfirmationTarget(page) {
+  for (const action of ['btnTranslateSel', 'btnRestore']) {
+    await page.evaluate(() => {
+      const original = { DocID: 1, FullName: '/A/fixture.docx', Bookmarks: { Count: 0 } };
+      const events = window.guardEvents = [];
+      window.Application = {
+        ActiveDocument: original,
+        get Selection() { events.push('selection'); return { Paragraphs: { Count: 0 } }; },
+        UndoRecord: { StartCustomRecord() { events.push('start'); }, EndCustomRecord() { events.push('end'); } }
+      };
+      document.getElementById('selPlacement').value = 'replace';
+      const confirm = window.confirm;
+      window.confirm = () => {
+        window.confirm = confirm;
+        events.push('confirm');
+        window.Application.ActiveDocument = { ...original, DocID: 2 };
+        return true;
+      };
+      window.fetch = () => { events.push('request'); throw Error('Unexpected provider request'); };
+    });
+    await page.locator('#' + action).press('Enter');
+    await page.waitForFunction(() => !document.getElementById('btnTranslateSel').disabled);
+    assert.deepEqual(await page.evaluate(() => window.guardEvents), ['confirm']);
+    assert.match(await page.locator('#statusText').textContent(), /Active document changed/);
+  }
+}
+
 async function check() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -148,6 +175,9 @@ async function check() {
     await page.goto(pathToFileURL(entry).href);
     page.setDefaultTimeout(10000);
     await page.waitForFunction(() => document.querySelector('#selActiveProfile')?.options.length > 0);
+    // The packaged WPS pane now captures the active document before asking
+    // for confirmation. Give the cancellation checks a synthetic document.
+    await page.evaluate(() => { window.Application = { ActiveDocument: { DocID: 1, Name: 'fixture.docx' } }; });
     const active = page.locator('[role=tab][aria-selected=true]');
     for (const lang of ['zh-CN', 'en-US']) {
       if (lang === 'en-US') await page.click('#btnLangToggle');
@@ -180,10 +210,11 @@ async function check() {
     }
     await checkAbortFocus(page);
     await checkPendingSelection(page, entry);
+    await checkConfirmationTarget(page);
     await page.click('#btnGoConfig');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'selEditProfile');
     assert.deepEqual(errors, []);
-    console.log('PASS: 40 pane/locale/width combinations, keyboard, restore cancellation, Esc focus, pending WPS requests, proxy and manual retry offline');
+    console.log('PASS: 40 pane/locale/width combinations, keyboard, restore cancellation, Esc focus, pending WPS requests, proxy, manual retry and document switch during confirmation offline');
   } finally {
     await browser.close();
   }

@@ -1,11 +1,12 @@
 // Driven by test_wps_jsapi_kit.py with the test.js emitted by the portable kit.
 'use strict';
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { test } = require('node:test');
+const { readFileSync, writeFileSync } = require('node:fs');
+const { after, test } = require('node:test');
 const vm = require('node:vm');
 
 const plugin = readFileSync(process.argv[2], 'utf8');
+const verifiedModes = new Set();
 
 function host(options = {}) {
   const messages = [], events = [], rejected = [], requests = [], docs = [];
@@ -58,7 +59,14 @@ function host(options = {}) {
       }
     }
     const { invoke, checkBatchRequest } = host;
-    host.invoke = (method, ...params) => record(method, () => invoke(method, ...params));
+    host.invoke = (method, params, batch) => {
+      if (options.forgetSwitch && method === 'doc.applyTranslation' && active.key === 'A1' && batch) {
+        // Simulate an implementation that only compares the active document
+        // now and forgets it already rejected a reply in B.
+        delete batch.documentError;
+      }
+      return record(method, () => invoke(method, params, batch));
+    };
     host.checkBatchRequest = batch => {
       if (options.skipRequestCheck === active.key) return;
       return record('checkBatchRequest', () => checkBatchRequest(batch));
@@ -66,10 +74,12 @@ function host(options = {}) {
     return host;
   };
   const create = sandbox.loadBridge;
-  sandbox.loadBridge = (host, fetch) => create(host, (url, options) => {
-    requests.push([active.key, url]);
-    assert.doesNotMatch(options.body, /fixture\.docx|private-id|765432[12]/);
-    return fetch(url, options);
+  sandbox.loadBridge = (host, fetch) => create(host, (url, init) => {
+    const body = url === 'https://proxy.invalid/' ? JSON.parse(init.body).body : init.body;
+    requests.push([active.key, url, JSON.parse(body).text]);
+    assert.doesNotMatch(init.body, /fixture\.docx|private-id|765432[12]/);
+    if (options.editOnRequest === requests.length) active.Saved = false;
+    return fetch(url, init);
   });
   const pathFor = side => sandbox.fixtureRoot + '/' + side + '/fixture.docx';
   const collection = items => ({ Count: items.length, Item: index => items[index - 1] });
@@ -77,14 +87,17 @@ function host(options = {}) {
   function open(side) {
     events.push('open ' + side);
     const instance = ++generation;
+    let tracking = true;
     const doc = {
       key: side + instance,
-      DocID: options.noId ? undefined : options.badId ? {} : 'private-id-' + instance,
+      DocID: options.noId ? undefined : options.badId ? {} : 'private-id-' + (options.reuseId ? side : instance),
       get FullName() {
         if (!docs.includes(doc)) throw new Error('Closed');
         return options.foreign ? '/other/fixture.docx' : pathFor(side);
       },
       Saved: true, ReadOnly: !!options.readOnly, Bookmarks: { Count: 0 },
+      get TrackRevisions() { return tracking; },
+      set TrackRevisions(value) { tracking = value; },
       Activate() { active = doc; events.push('activate ' + side); },
       Close(save) {
         assert.equal(save, 0);
@@ -110,12 +123,17 @@ function host(options = {}) {
         Information: () => index > 0,
         get Text() { return parts[index].slice(this.Start, this.End); },
         set Text(text) {
+          assert.equal(doc.TrackRevisions, false);
+          assert.equal(app.ScreenUpdating, false);
           events.push('write ' + side + ' ' + index + ' ' + text);
           parts[index] = parts[index].slice(0, this.Start) + text + parts[index].slice(this.End);
           doc.Saved = false;
         },
         get Duplicate() { return Object.create(this); },
-        SetRange(start, end) { this.Start = start; this.End = end; },
+        SetRange(start, end) {
+          this.Start = start; this.End = end;
+          if (options.protectOnWrite) doc.ReadOnly = true;
+        },
         MoveEnd() { this.End -= 2; },
         Select() {
           events.push('select ' + side);
@@ -143,6 +161,10 @@ function host(options = {}) {
       if (options.doubleClick) sandbox.TestNative();
       await task;
       assert.equal(messages.length, 1);
+      assert.ok(docs.every(doc => doc.TrackRevisions));
+      assert.ok(app.ScreenUpdating);
+      assert.equal(events.filter(e => e === 'start').length, events.filter(e => e === 'end').length);
+      assert.ok(!events.includes('request'), 'real fetch must never be used');
       assert.ok(!messages[0].includes(sandbox.fixtureRoot));
       assert.doesNotMatch(messages[0], /private-id|765432[12]|Right A|Private handle/);
       return messages[0];
@@ -152,21 +174,53 @@ function host(options = {}) {
 
 for (const [name, options, mask, expected] of [
   ['native IDs without a document window handle', { noHandle: true, fresh: true }, false, 'Native DocID=present'],
+  ['a recycled DocID when the original document has closed', { reuseId: true, fresh: true }, false, 'Native DocID=present'],
   ['the window.Application entry point alone', { applicationOnly: true }, false, 'Native DocID=present'],
   ['stable document without either ID or handle', { noId: true, noHandle: true }, false, 'Native DocID=absent'],
   ['fresh wrappers and a verified window', { noId: true, fresh: true }, false, 'Native DocID=absent'],
   ['masked IDs, reused handle and a second click', { doubleClick: true }, true, 'Masked DocID=absent']
 ]) {
-  test('accepts ' + name, async () => {
+  test('verifies document identity with ' + name, async () => {
     const fixture = host(options);
     const message = await fixture.run(mask);
     assert.ok(message.startsWith('[PASS] ' + expected), message);
-    assert.match(message, /模拟请求 2 次/);
-    assert.deepEqual(fixture.requests, [['A1', 'https://service.invalid/'], ['A1', 'https://proxy.invalid/']]);
-    const stale = ['checkBatchRequest', 'doc.applyTranslation', 'doc.selectUnit', 'doc.checkWritable', 'doc.beginUndoGroup'];
-    assert.deepEqual(fixture.rejected, ['B2', 'A3'].flatMap(key => stale.map(method => key + '/' + method)));
+    assert.match(message, /模拟请求 4 次，真实翻译服务请求 0 次/);
+    assert.deepEqual(fixture.requests, [
+      ['A1', 'https://service.invalid/', 'Heading A'],
+      ['A1', 'https://service.invalid/', 'Left A'],
+      ['A1', 'https://proxy.invalid/', 'Heading A'],
+      ['A3', 'https://service.invalid/', 'Right A']
+    ]);
+    const stale = ['doc.applyTranslation', 'doc.selectUnit', 'doc.checkWritable', 'doc.beginUndoGroup'];
+    assert.deepEqual(fixture.rejected, [
+      ...stale.map(method => 'B2/' + method),
+      'B2/doc.applyTranslation', 'B2/checkBatchRequest', 'A1/doc.applyTranslation',
+      ...stale.map(method => 'A3/' + method),
+      'A3/doc.applyTranslation', 'A3/checkBatchRequest', 'A3/checkBatchRequest'
+    ]);
     assert.deepEqual(fixture.events, ['open A', 'open B', 'activate A', 'select A', 'close A',
       'open A', 'start', 'write A 2 Fresh', 'end']);
+    verifiedModes.add(mask ? 'Masked' : 'Native');
+  });
+}
+
+test('the kit detects a late write after returning to the original A', async () => {
+  const fixture = host({ forgetSwitch: true });
+  assert.match(await fixture.run(true), /^\[FAIL\] Masked[\s\S]*未按文档身份拦截/);
+  assert.deepEqual(fixture.events.filter(e => e.startsWith('write ')), ['write A 1 Later']);
+  assert.ok(!fixture.events.includes('close A'));
+});
+
+for (const [name, options, closed] of [
+  ['an edit while the proxy retry is pending', { editOnRequest: 3 }, false],
+  ['an edit after the last scan', { editOnRequest: 4 }, true],
+  ['write protection during the final SetRange', { protectOnWrite: true }, true]
+]) {
+  test('stops without writing on ' + name, async () => {
+    const fixture = host(options);
+    assert.match(await fixture.run(false), /^\[FAIL\] Native/);
+    assert.equal(fixture.events.includes('close A'), closed);
+    assert.ok(!fixture.events.some(event => event.startsWith('write ')));
   });
 }
 
@@ -193,7 +247,7 @@ for (const [name, options, status] of [
     assert.ok(message.includes('Hwnd(doc/app)=' + status + '/number'), message);
     assert.deepEqual(fixture.events, ['open A']);
     assert.deepEqual(fixture.requests, []);
-    assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
+    assert.deepEqual(fixture.rejected, ['A1/doc.checkWritable']);
   });
 }
 
@@ -202,7 +256,7 @@ test('native wrappers without usable identifiers stop before opening B', async (
   assert.match(await fixture.run(false), /^\[BLOCKED\] Native DocID=absent/);
   assert.deepEqual(fixture.events, ['open A']);
   assert.deepEqual(fixture.requests, []);
-  assert.deepEqual(fixture.rejected, ['A1/doc.scanUnits']);
+  assert.deepEqual(fixture.rejected, ['A1/doc.checkWritable']);
 });
 
 test('explains a missing WPS interface separately from a wrong document', async () => {
@@ -226,3 +280,9 @@ for (const [name, options, events] of [
     assert.deepEqual(fixture.events, events);
   });
 }
+
+// A truncated mock or a skipped test suite can exit zero without testing WPS.
+after(() => {
+  assert.deepEqual(verifiedModes, new Set(['Native', 'Masked']));
+  if (process.argv[3]) writeFileSync(process.argv[3], 'verified', { flag: 'wx' });
+});

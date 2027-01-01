@@ -181,29 +181,24 @@
 
       function worker() {
         function next() {
-          if (rateGate.aborted) return Promise.resolve();
-          var idx = cursor++;
-          if (idx >= units.length) return Promise.resolve();
-          var unit = units[idx];
-
-          if (config.resume !== false && unit.alreadyTranslated) {
+          // A resumed document can have thousands of consecutive skips with
+          // no HTTP wait. Bound each turn so WPS can process the abort button.
+          var skipped = 0;
+          while (true) {
+            if (rateGate.aborted || cursor >= units.length) return Promise.resolve();
+            var idx = cursor++;
+            var unit = units[idx];
+            var alreadyDone = config.resume !== false && unit.alreadyTranslated;
+            if (!alreadyDone && !SmartSkip.shouldSkipParagraph(unit.text, {
+              smartSkip: config.smartSkip !== false,
+              skipTargetLang: config.skipTargetLang !== false,
+              sourceLang: config.sourceLang || 'auto',
+              targetLang: config.targetLang
+            }).skip) break;
             stats.skipped++;
             stats.done++;
             emitProgress(unit);
-            return next();
-          }
-
-          var skipCheck = SmartSkip.shouldSkipParagraph(unit.text, {
-            smartSkip: config.smartSkip !== false,
-            skipTargetLang: config.skipTargetLang !== false,
-            sourceLang: config.sourceLang || 'auto',
-            targetLang: config.targetLang
-          });
-          if (skipCheck.skip) {
-            stats.skipped++;
-            stats.done++;
-            emitProgress(unit);
-            return next();
+            if (++skipped === 128 && !rateGate.aborted) return sleep(0, rateGate).then(next);
           }
 
           var canInline = preserveInline && (!Providers.supportsInlineMarkup || Providers.supportsInlineMarkup(pType));
