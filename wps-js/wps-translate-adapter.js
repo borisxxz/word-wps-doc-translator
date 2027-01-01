@@ -507,10 +507,14 @@
         verify();
         rng.Text = '';
         if (exporting) {
-          // Some hosts silently ignore a write on a protected range.
+          // Compare host positions, including a preceding paragraph break.
+          // Without StoryLength require an empty range at the planned start.
           var after = storyLength(rng);
-          if (before && after ? after >= before : String(rng.Text || '') === item.text) {
-            throw new Error('副本仍含原文，未保存。 / Original text was not removed. Copy not saved.');
+          var exact = before > 0
+            ? after > 0 && before - after === item.delEnd - item.delStart
+            : Number(rng.Start) === item.delStart && Number(rng.End) === item.delStart && !rng.Text;
+          if (!exact) {
+            throw new Error('无法确认原文已准确移除，未保存副本。 / Original text was not removed as expected. Copy not saved.');
           }
         }
         removed++;

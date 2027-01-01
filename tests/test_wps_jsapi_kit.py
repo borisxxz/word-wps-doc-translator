@@ -17,6 +17,10 @@ from zipfile import ZipFile
 TESTS = Path(__file__).resolve().parent
 PREPARE = TESTS / "prepare-wps-jsapi-smoke.py"
 PLUGIN = "DtJsapiSmoke_1.0.0"
+PROFILES = {
+    "darwin": "Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps",
+    "linux": ".local/share/Kingsoft/wps",
+}
 SCRIPTS = (
     "wps-js/wps-translate-adapter.js", "core/src/bridge/host-bridge.js", "tests/wps-jsapi-smoke.js",
     "core/src/engine/crypto-sign.js", "core/src/engine/smart-skip.js", "core/src/engine/inline-tags.js",
@@ -94,10 +98,7 @@ class WpsJsapiKit(unittest.TestCase):
     def test_stage_only_in_empty_test_profiles(self):
         # Run only against a fake home. Changing sys.platform tests path selection,
         # not the actual behavior of macOS or Linux WPS.
-        for platform, folder in (
-            ("darwin", "Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps"),
-            ("linux", ".local/share/Kingsoft/wps"),
-        ):
+        for platform, folder in PROFILES.items():
             home = self.root / platform
             home.mkdir()
             target = home / folder / "jsaddons"
@@ -118,6 +119,19 @@ class WpsJsapiKit(unittest.TestCase):
                 self.assertIn("已有 jsaddons", stderr.getvalue())
                 self.assertEqual(registration.read_bytes(), b"preserve existing profile")
                 self.assertEqual(list(home.glob("dt-jsapi-*")), [lab])
+
+    @unittest.skipUnless(sys.platform in PROFILES, "Requires macOS or Linux")
+    def test_native_stage_in_temporary_home(self):
+        # Use the ZIP's normal entry point and the runner's actual platform.
+        home = self.root / "test home [离线]"
+        home.mkdir()
+        with patch.dict(os.environ, HOME=str(home)):
+            self.assertEqual(Path.home().resolve(), home)
+            lab = self.launch(self.kit, "--stage", home)
+        self.assertEqual(lab.parent, home)
+        target = home / PROFILES[sys.platform] / "jsaddons"
+        for name in ("publish.xml", PLUGIN + "/ribbon.xml", PLUGIN + "/test.js", PLUGIN + "/index.html"):
+            self.assertEqual((target / name).read_bytes(), (lab / "jsaddons" / name).read_bytes())
 
     def run_check(self, script, *extra, node=True, expected=0):
         home = self.root / "self test [临时]"
@@ -174,18 +188,28 @@ class WpsJsapiKit(unittest.TestCase):
         result = self.run_check(self.root / "unpacked/__main__.py", expected=1)
         self.assertIn("模拟自检失败", result.stderr)
 
+    def test_incomplete_layout_coverage_cannot_claim_success(self):
+        with ZipFile(self.kit) as package:
+            package.extractall(self.root / "unpacked")
+        mock = self.root / "unpacked/tests/wps-jsapi-host.cjs"
+        code = mock.read_text(encoding="utf-8")
+        self.assertEqual(code.count("mask < 16"), 1)
+        mock.write_text(code.replace("mask < 16", "mask < 15"), encoding="utf-8")
+        result = self.run_check(self.root / "unpacked/__main__.py", expected=1)
+        self.assertIn("模拟自检失败", result.stderr)
+
     @unittest.skipUnless(os.name == "posix", "Uses native POSIX symlinks")
     def test_stage_rejects_links(self):
         outside = self.root / "outside"
         outside.mkdir()
-        for leaf in (False, True):
-            home = self.root / ("linked-target" if leaf else "linked-parent")
-            base = home / ".local/share/Kingsoft/wps"
+        for platform, leaf in ((name, leaf) for name in PROFILES for leaf in (False, True)):
+            home = self.root / platform / ("linked-target" if leaf else "linked-parent")
+            base = home / PROFILES[platform]
             link = base / "jsaddons" if leaf else base
             link.parent.mkdir(parents=True)
             link.symlink_to(outside / "missing" if leaf else outside, target_is_directory=True)
-            with self.subTest(leaf=leaf), patch.object(Path, "home", return_value=home), \
-                    patch.object(sys, "platform", "linux"), \
+            with self.subTest(platform=platform, leaf=leaf), patch.object(Path, "home", return_value=home), \
+                    patch.object(sys, "platform", platform), \
                     patch.object(sys, "argv", [str(self.kit), "--stage", str(home)]), \
                     contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:

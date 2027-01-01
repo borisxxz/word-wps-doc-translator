@@ -283,17 +283,28 @@ for (const [name, options, events] of [
 
 // Exercise the adapter from the generated plugin. Both open documents and
 // the disposable export copy live in memory. SaveAs only records arguments.
-function documentActions(change) {
+function documentActions(change, { layout, fresh, masked } = {}) {
   const events = [], saved = [];
   let copy;
-  function book(side) {
+  function book(side, blank = false) {
     const orig = 'Source ' + side, tr = 'Target ' + side;
     const above = change === 'above';
+    const mixed = side === 'A' && layout;
     const doc = {
-      DocID: side, FullName: '/' + side + '/fixture.docx', TrackRevisions: true,
+      DocID: masked ? undefined : side, FullName: '/' + side + '/fixture.docx', TrackRevisions: true,
       View: { ShowAll: true, ShowHiddenText: true }, ReadOnly: change === 'read-only',
-      Close(save) { events.push(['close', doc === copy ? 'copy' : side, save]); },
-      SaveAs(path, format) { saved.push([path, format, doc.text, doc.Bookmarks.Count]); },
+      Close(save) {
+        events.push(['close', doc === copy ? 'copy' : side, save]);
+        if (active === doc) active = a;
+      },
+      SaveAs(path, format) {
+        if (mixed) {
+          assert.equal(doc.Bookmarks.Item(1).Name, 'Keep');
+          assert.ok(doc.fonts.every(font => font.Hidden === 0));
+          assert.equal(doc.TrackRevisions, false);
+        }
+        saved.push([path, format, doc.text, doc.Bookmarks.Count]);
+      },
       SaveAs2(path, format) {
         if (change === 'save failed') throw Error('save failed');
         if (change === 'switch on save') app.ActiveDocument = b;
@@ -302,8 +313,10 @@ function documentActions(change) {
         this.SaveAs(path, format);
       }
     };
+    doc.ActiveWindow = { Document: doc, Hwnd: blank ? 103 : side === 'A' ? 101 : 102 };
     function populate(text) {
       doc.text = text;
+      doc.fonts = [];
       const marks = [];
       doc.Bookmarks = {
         ShowHidden: false,
@@ -315,12 +328,17 @@ function documentActions(change) {
         Item: key => typeof key === 'number' ? marks[key - 1] : marks.find(m => m.Name === key),
         Exists: key => marks.some(m => m.Name === key)
       };
-      const add = (prefix, value, first) => {
+      const add = (name, value, includeBreak) => {
         const start = text.indexOf(value);
-        const font = { Hidden: 1 };
+        assert.notEqual(start, -1, name);
+        const font = { Hidden: name === 'Keep' ? 0 : 1 };
+        doc.fonts.push(font);
         const range = {
-          Start: start, End: start + value.length + (first ? 1 : 0), StoryType: 1,
-          get StoryLength() { return doc.text.length; },
+          Start: start, End: start + value.length + (includeBreak ? 1 : 0), StoryType: 1,
+          get StoryLength() {
+            if (change === 'without length' || change === 'partial without length') throw Error('StoryLength unavailable');
+            return doc.text.length;
+          },
           get Font() {
             if (change === 'font') app.ActiveDocument = b;
             if (change === 'protected') doc.ReadOnly = true;
@@ -335,23 +353,31 @@ function documentActions(change) {
           set Text(value) {
             if (change === 'delete failed') throw Error('delete failed');
             if (change === 'ignored deletion') return;
+            if (change === 'partial deletion' || change === 'partial without length') value = 'S';
+            if (change === 'excess deletion') this.End++;
             doc.text = doc.text.slice(0, this.Start) + value + doc.text.slice(this.End);
+            this.End = this.Start + value.length;
             if (change === 'after deletion') app.ActiveDocument = b;
           }
         };
-        const mark = { Name: '_DT_' + prefix + '_1', Range: range, Delete() {
+        const mark = { Name: name, Range: range, Delete() {
           if (change === 'cleanup failed') throw Error('cleanup failed');
           marks.splice(marks.indexOf(mark), 1);
         } };
         marks.push(mark);
         return font;
       };
-      if (doc === copy && change === 'lost bookmarks') return;
-      doc.orig = add('ORIG', orig, !above);
-      if (change !== 'orphan') doc.tr = add('TR', tr, above);
+      if (!text || (doc === copy && change === 'lost bookmarks')) return;
+      if (mixed) {
+        for (const part of mixed.parts) add(part.name, part.text, part.break);
+        marks.reverse(); // Enumeration order is independent of document position.
+        return;
+      }
+      doc.orig = add('_DT_ORIG_1', orig, !above);
+      if (change !== 'orphan') doc.tr = add('_DT_TR_1', tr, above);
       if (change === 'user bookmark') marks.push({ Name: 'Keep', Range: { Start: 0, End: 4 } });
     }
-    populate('Keep\r' + (above ? tr + '\r' + orig : orig + '\r' + tr) + '\r\x07');
+    populate(blank ? '' : mixed ? mixed.text : 'Keep\r' + (above ? tr + '\r' + orig : orig + '\r' + tr) + '\r\x07');
     doc.Content = {
       get FormattedText() { return doc.text; },
       set FormattedText(text) {
@@ -370,9 +396,13 @@ function documentActions(change) {
     return doc;
   }
   const a = book('A'), b = book('B');
+  let active = a;
+  if (change === 'wrong window') a.ActiveWindow.Document = b;
   if (change === 'unsaved') a.FullName = a.Name = 'Document1';
   const app = {
-    ActiveDocument: a, ScreenUpdating: true,
+    get ActiveDocument() { return fresh ? new Proxy(active, {}) : active; },
+    set ActiveDocument(value) { active = value; },
+    ScreenUpdating: true,
     get ActiveWindow() { return app.ActiveDocument; },
     UndoRecord: {
       StartCustomRecord() { events.push('start'); if (change === 'undo') app.ActiveDocument = b; },
@@ -386,10 +416,11 @@ function documentActions(change) {
         if (change === 'add switch') { app.ActiveDocument = b; throw Error('Add interrupted'); }
         if (change === 'returns source') return a;
         if (change === 'returns B') return b;
-        copy = book('A');
-        copy.DocID = 'new';
+        copy = book('A', true);
+        if (!masked) copy.DocID = 'new';
         copy.FullName = 'Document1';
         copy.ReadOnly = false;
+        if (change === 'lost window') a.ActiveWindow.Hwnd = 0;
         if (change === 'legacy') delete copy.SaveAs2;
         if (change === 'tracking') Object.defineProperty(copy, 'TrackRevisions', { get: () => true });
         if (change === 'active copy') app.ActiveDocument = copy;
@@ -438,7 +469,8 @@ for (const [change, error] of [
   ['delete failed', /delete failed/], ['cleanup failed', /cleanup failed/],
   ['lost bookmarks', /bookmarks/], ['orphan', /bookmarks/], ['tracking', /tracking changes/],
   ['save failed', /save failed/], ['unsaved', /save the document first/],
-  ['ignored deletion', /not removed/], ['user bookmark']
+  ['ignored deletion', /not removed/], ['partial deletion', /not removed/], ['excess deletion', /not removed/],
+  ['without length'], ['partial without length', /not removed/], ['user bookmark']
 ]) {
   test('WPS export, ' + change, () => {
     const { a, b, host, events, saved } = documentActions(change);
@@ -463,8 +495,74 @@ for (const [change, error] of [
   });
 }
 
+// Four independently ordered pairs, an unrelated user bookmark and either a
+// paragraph or cell ending. No Office file or application is touched.
+function mixedLayout(mask, cell) {
+  const parts = [{ name: 'Keep', text: 'Keep' }];
+  const targets = ['Keep'];
+  for (let i = 0; i < 4; i++) {
+    const orig = { name: '_DT_ORIG_' + i, text: 'S' + i + '中' };
+    const tr = { name: '_DT_TR_' + i, text: 'T' + i + '🌸' };
+    parts.push(...(mask & (1 << i) ? [tr, orig] : [orig, tr]));
+    targets.push(tr.text);
+  }
+  for (const part of parts) part.break = part.name !== 'Keep' && !(cell && part === parts.at(-1));
+  const end = cell ? '\r\x07' : '\r';
+  return { parts, text: parts.map(p => p.text).join('\r') + end, target: targets.join('\r') + end };
+}
+
+let verifiedLayouts = 0;
+for (const cell of [false, true]) {
+  for (const active of [false, true]) {
+    for (const mode of ['target', 'bilingual']) {
+      const identity = active ? 'active copy with DocID' : 'hidden copy without DocID';
+      test('WPS mixed ' + mode + ', ' + (cell ? 'cell' : 'body') + ', ' + identity, () => {
+        for (let mask = 0; mask < 16; mask++) {
+          const layout = mixedLayout(mask, cell);
+          const { a, b, app, events, saved, host } = documentActions(active ? 'active copy' : 'target',
+            { layout, fresh: true, masked: !active });
+          const other = b.text;
+          for (const view of ['bilingual', 'target', 'source']) {
+            assert.equal(host.invoke('doc.setViewMode', { mode: view }).mode, view);
+            for (const part of layout.parts) {
+              const hidden = (view === 'source' && part.name.startsWith('_DT_TR_')) ||
+                (view === 'target' && part.name.startsWith('_DT_ORIG_'));
+              assert.equal(a.Bookmarks.Item(part.name).Range.Font.Hidden, Number(hidden), part.name);
+            }
+          }
+          const before = a.fonts.map(font => font.Hidden);
+          const result = host.invoke('doc.exportCopy', { mode });
+          assert.equal(result.path, '/A/fixture_' + (mode === 'target' ? '译文' : '双语对照') + '.docx');
+          assert.deepEqual(saved, [[result.path, 16, mode === 'target' ? layout.target : layout.text, 1]], 'mask ' + mask);
+          assert.deepEqual(events, ['start', 'end', 'start', 'end', 'start', 'end', 'add', ['close', 'copy', false]]);
+          assert.equal(app.ActiveDocument.FullName, a.FullName);
+          assert.equal(a.text, layout.text);
+          assert.equal(a.Bookmarks.Count, 9);
+          assert.deepEqual(a.fonts.map(font => font.Hidden), before);
+          assert.ok(a.TrackRevisions && b.TrackRevisions && !a.Bookmarks.ShowHidden && app.ScreenUpdating);
+          assert.equal(b.text, other);
+          verifiedLayouts++;
+        }
+      });
+    }
+  }
+}
+
+for (const change of ['wrong window', 'lost window', 'active copy']) {
+  test('WPS fresh wrappers without DocID refuse an unverifiable ' + change, () => {
+    const { a, b, events, saved, host } = documentActions(change, { fresh: true, masked: true });
+    const before = [a.text, b.text];
+    assert.throws(() => host.invoke('doc.exportCopy', { mode: 'target' }), /Active document changed/);
+    assert.deepEqual(saved, []);
+    assert.deepEqual(events, change === 'wrong window' ? [] : ['add', ['close', 'copy', false]]);
+    assert.deepEqual([a.text, b.text], before);
+    assert.ok(a.TrackRevisions && b.TrackRevisions && !a.Bookmarks.ShowHidden);
+  });
+}
+
 // A truncated mock or a skipped test suite can exit zero without testing WPS.
 after(() => {
   assert.deepEqual(verifiedModes, new Set(['Native', 'Masked']));
+  assert.equal(verifiedLayouts, 128);
   if (process.argv[3]) writeFileSync(process.argv[3], 'verified', { flag: 'wx' });
 });

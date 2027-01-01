@@ -189,7 +189,15 @@ internal sealed class OfflineDocumentSmoke
     {
         internal readonly Document Doc;
         public int Start, End, StoryType = 1, Hidden = 1;
-        public int StoryLength { get { return Doc.Text.Length; } }
+        public int StoryLength
+        {
+            get
+            {
+                if (Doc.Host._scenario == "without length" || Doc.Host._scenario == "partial without length")
+                    throw new NotSupportedException();
+                return Doc.Text.Length;
+            }
+        }
         public TextRange(Document doc, int start, int end) { Doc = doc; Start = start; End = end; }
         public TextRange Font { get { Fire(ref Doc.Host._onFont); return this; } }
         public TextRange Range { get { return this; } }
@@ -218,6 +226,8 @@ internal sealed class OfflineDocumentSmoke
             {
                 if (Doc.Host._scenario == "delete failed") throw new InvalidOperationException("delete failed");
                 if (Doc.Host._scenario == "ignored deletion") return;
+                if (Doc.Host._scenario == "partial deletion" || Doc.Host._scenario == "partial without length") value = "S";
+                if (Doc.Host._scenario == "excess deletion") End++;
                 Doc.Text = Doc.Text.Substring(0, Start) + value + Doc.Text.Substring(End);
                 End = Start + value.Length;
                 Doc.Writes++;
@@ -523,12 +533,13 @@ internal sealed class OfflineDocumentSmoke
         switch (change)
         {
             case "target": case "above": case "bilingual": case "read-only": case "active copy": case "legacy":
-            case "saved": case "xml open": case "xml insert": case "user bookmark":
+            case "saved": case "xml open": case "xml insert": case "user bookmark": case "without length":
                 error = null; break;
             case "copy failed": case "delete failed": case "probe failed": case "xml failed": case "save failed":
                 error = change; break;
             case "tracking": error = "tracking changes"; break;
-            case "ignored deletion": error = "not removed"; break;
+            case "ignored deletion": case "partial deletion": case "excess deletion": case "partial without length":
+                error = "not removed"; break;
             case "lost bookmarks": case "orphan": error = "bookmarks"; break;
             case "returns source": case "returns B": error = "separate copy"; break;
             case "same file": error = "different path"; break;
@@ -607,7 +618,8 @@ internal sealed class OfflineDocumentSmoke
                 "switch at start", "read source", "switch on add", "returns source", "returns B", "copy bookmark",
                 "after deletion", "switch on save", "renamed", "copy failed", "probe failed", "delete failed",
                 "lost bookmarks", "orphan", "same file", "saved", "xml open", "xml insert", "xml failed", "xml switch",
-                "tracking", "save failed", "ignored deletion", "user bookmark" })
+                "tracking", "save failed", "ignored deletion", "partial deletion", "excess deletion",
+                "without length", "partial without length", "user bookmark" })
                 Run("Export, " + change, () => Export(change));
             foreach (bool replace in new[] { false, true })
             foreach (string change in new[] { "switch", "reopen", "close", "read-only", "switch after write", "ok", "edited" })

@@ -1520,25 +1520,31 @@ namespace DocTranslatorAddIn
                     rng = bm.Range.Duplicate;
                     CheckRange((object)rng, item.Start, item.End, item.Text, item.Story);
                     string expected = item.Text;
+                    int start = item.Start, end = item.End;
                     if (item.DeletePrecedingCr)
                     {
                         bool trim = item.Text.EndsWith("\r", StringComparison.Ordinal);
-                        int end = trim ? item.End - 1 : item.End;
+                        start--;
+                        if (trim) end--;
                         expected = "\r" + (trim ? item.Text.Substring(0, item.Text.Length - 1) : item.Text);
-                        rng.SetRange(item.Start - 1, end);
-                        CheckRange((object)rng, item.Start - 1, end, expected, item.Story);
+                        rng.SetRange(start, end);
+                        CheckRange((object)rng, start, end, expected, item.Story);
                     }
-                    if (exporting && expected.Length == 0) throw BookmarkError();
+                    if (exporting && (expected.Length == 0 || end <= start)) throw BookmarkError();
                     int before = exporting ? StoryLength((object)rng) : 0;
                     check();
                     rng.Text = "";
                     if (exporting)
                     {
-                        // A protected range may ignore the assignment without
-                        // throwing. Never save a copy that still has its source.
+                        // Compare positions in the host's own units, including
+                        // any preceding paragraph break in the deletion plan.
                         int after = StoryLength((object)rng);
-                        if (before > 0 && after > 0 ? after >= before : Convert.ToString(rng.Text) == expected)
-                            throw new InvalidOperationException("副本仍含原文，未保存。 / Original text was not removed. Copy not saved.");
+                        bool exact = before > 0
+                            ? after > 0 && before - after == end - start
+                            : Convert.ToInt32(rng.Start) == start && Convert.ToInt32(rng.End) == start &&
+                                String.IsNullOrEmpty(Convert.ToString(rng.Text));
+                        if (!exact)
+                            throw new InvalidOperationException("无法确认原文已准确移除，未保存副本。 / Original text was not removed as expected. Copy not saved.");
                     }
                     removed++;
                 }
