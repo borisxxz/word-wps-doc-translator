@@ -15,12 +15,12 @@ jobs:
     name: Rust & JS Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Run Rust core tests
@@ -37,11 +37,11 @@ jobs:
     name: macOS JS and portable WPS kit (simulated host)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Run JS core and local proxy tests
@@ -57,7 +57,7 @@ jobs:
     env:
       PREVIEW_VERSION: 0.0.0-ci.${{ github.run_number }}.${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
@@ -109,14 +109,16 @@ jobs:
           if (Test-Path -LiteralPath $app) { throw "Apps entry was not removed on uninstall" }
           if (Test-Path $tmpDir) { throw "Install directory was not removed on uninstall" }
       - name: Upload build artifact (preview)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: WordDocTranslator-Setup-Windows-Universal
           path: dist/WordDocTranslator-Setup-v*.exe
           retention-days: 7
+          if-no-files-found: error
       - name: Upload WPS JS package (preview)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: WordDocTranslator-WPS-JS
           path: dist/WordDocTranslator-WPS-JS-v*.zip
           retention-days: 7
+          if-no-files-found: error

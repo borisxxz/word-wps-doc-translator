@@ -1,6 +1,8 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,45 +13,98 @@ using System.Threading;
 // Never switch the interactive desktop or send input to another application.
 internal static class OfflineDesktop
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct SecurityAttributes
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
     {
         public int Size;
-        public IntPtr Descriptor;
-        public bool Inherit;
+        public string Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public ushort Show, ReservedSize;
+        public IntPtr ReservedBytes, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo
+    {
+        public IntPtr Process, Thread;
+        public uint ProcessId, ThreadId;
     }
 
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, int access, ref SecurityAttributes attributes);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateProcess(string exe, StringBuilder args, IntPtr processAttributes, IntPtr threadAttributes,
+        bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInfo child);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr process, out int code);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, int access, IntPtr attributes);
     [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
+    [DllImport("user32.dll")] private static extern IntPtr GetProcessWindowStation();
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool GetUserObjectInformation(IntPtr handle, int info, StringBuilder buffer, int capacity, out int required);
     [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, WindowCallback callback, IntPtr data);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("kernel32.dll")] private static extern bool IsWow64Process(IntPtr process, out bool wow);
 
+    private static string ObjectName(IntPtr handle)
+    {
+        var name = new StringBuilder(256);
+        int required;
+        if (!GetUserObjectInformation(handle, 2, name, name.Capacity * 2, out required) || name.Length == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot verify the window station or desktop name.");
+        return name.ToString();
+    }
+
     internal static int Launch(string mode)
     {
         string name = "DtComTest" + Guid.NewGuid().ToString("N");
-        var attributes = new SecurityAttributes { Size = Marshal.SizeOf(typeof(SecurityAttributes)), Inherit = true };
-        IntPtr desk = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, ref attributes);
-        if (desk == IntPtr.Zero) throw new InvalidOperationException("Cannot create a private desktop.");
+        IntPtr desk = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
+        if (desk == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot create a private desktop.");
         try
         {
-            var start = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, mode + " " + name) {
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-                StandardOutputEncoding = Encoding.UTF8
+            // Inherited desktop handles can override STARTUPINFO.lpDesktop.
+            // Specify the target explicitly and pass no handles, even for logs.
+            var start = new StartupInfo {
+                Size = Marshal.SizeOf(typeof(StartupInfo)),
+                Desktop = ObjectName(GetProcessWindowStation()) + "\\" + name
             };
-            using (var process = Process.Start(start))
+            string exe = Assembly.GetExecutingAssembly().Location;
+            var args = new StringBuilder("\"" + exe + "\" " + mode + " " + name);
+            const uint CreateNoWindow = 0x08000000;
+            using (var pipe = new NamedPipeServerStream(name, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
             {
-                string line;
-                while ((line = process.StandardOutput.ReadLine()) != null) Console.WriteLine(line);
-                process.WaitForExit();
-                return process.ExitCode;
+                ProcessInfo child;
+                if (!CreateProcess(exe, args, IntPtr.Zero, IntPtr.Zero, false, CreateNoWindow, IntPtr.Zero, null, ref start, out child))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot start private desktop process.");
+                CloseHandle(child.Thread);
+                try
+                {
+                    var connect = pipe.BeginWaitForConnection(null, null);
+                    using (var ready = connect.AsyncWaitHandle)
+                    {
+                        if (!ready.WaitOne(15000)) throw new TimeoutException("Private desktop child did not connect.");
+                        pipe.EndWaitForConnection(connect);
+                    }
+                    uint pid;
+                    if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out pid) || pid != child.ProcessId)
+                        throw new InvalidOperationException("Unexpected private desktop log sender.");
+                    using (var reader = new StreamReader(pipe, Encoding.UTF8))
+                    {
+                        string line;
+                        while ((line = reader.ReadLine()) != null) Console.WriteLine(line);
+                    }
+                    int code;
+                    if (WaitForSingleObject(child.Process, uint.MaxValue) != 0 || !GetExitCodeProcess(child.Process, out code))
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot verify private desktop exit status.");
+                    return code;
+                }
+                finally { CloseHandle(child.Process); }
             }
         }
         finally { CloseDesktop(desk); }
@@ -57,19 +112,19 @@ internal static class OfflineDesktop
 
     internal static IntPtr InitializeChild(string expected)
     {
-        IntPtr desk = GetThreadDesktop(GetCurrentThreadId());
-        var name = new StringBuilder(128);
-        int required;
         Guid id;
-        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA ||
-            !expected.StartsWith("DtComTest", StringComparison.Ordinal) ||
-            !Guid.TryParseExact(expected.Substring("DtComTest".Length), "N", out id) ||
-            !GetUserObjectInformation(desk, 2, name, name.Capacity * 2, out required) || name.ToString() != expected)
-            throw new InvalidOperationException("Unverified desktop. No Office host was started.");
-        // A child without a console can default to a different code page than
-        // its parent. Use UTF-8 only for this pipe, leaving the terminal alone.
-        Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+        if (!expected.StartsWith("DtComTest", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(expected.Substring("DtComTest".Length), "N", out id) || expected != "DtComTest" + id.ToString("N"))
+            throw new InvalidOperationException("Invalid private desktop name.");
+        var pipe = new NamedPipeClientStream(".", expected, PipeDirection.Out);
+        pipe.Connect(10000);
+        Console.SetOut(new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true });
         Console.SetError(Console.Out);
+        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.STA)
+            throw new InvalidOperationException("Missing STA. No Office host was started.");
+        IntPtr desk = GetThreadDesktop(GetCurrentThreadId());
+        if (ObjectName(desk) != expected)
+            throw new InvalidOperationException("Wrong desktop. No Office host was started.");
         return desk;
     }
 

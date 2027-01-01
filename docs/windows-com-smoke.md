@@ -43,7 +43,7 @@
 .\tests\offline-com-smoke.ps1 -HostApp Both
 ```
 
-脚本根据注册的 Office 程序识别架构，可用 `-Platform x86` 或 `-Platform x64` 指定已安装宿主的实际架构。启动后还会核实真实进程的位数。每种宿主都应打印程序版本、位数和 COM 版本。无法确认私有桌面、新建的隐藏实例、窗口归属或位数时，停止该项测试并保留报错。不要把 64 位系统中的 x86 自检记成 32 位宿主实测。
+脚本根据注册的 Office 程序识别架构，可用 `-Platform x86` 或 `-Platform x64` 指定已安装宿主的实际架构。启动时明确指定随机创建的私有桌面，测试子进程通过本机管道传回日志。每种宿主都应打印程序版本、位数、COM 版本和进程号 `pid`，可用于核对本次实例是否退出。无法确认私有桌面、新建的隐藏实例、窗口归属或位数时，停止该项测试并保留报错。不要把 64 位系统中的 x86 自检记成 32 位宿主实测。
 
 **验证 32 位 Office** 时，先运行 `.\tests\offline-com-smoke.ps1 -SelfTest -IncludeQueue -Platform x86`。在装有 32 位 Word 的独立环境运行 `.\tests\offline-com-smoke.ps1 -HostApp Word -Platform x86`，32 位 WPS 则把 `Word` 换成 `WPS`。确认输出的宿主文件版本后标有 `x86`。指定 `-Platform` 不会把已安装的 64 位 Office 变成 32 位。
 

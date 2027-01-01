@@ -152,10 +152,13 @@ public sealed partial class OfflineComSmoke
             Check(fresh.Count != 0 && !app.Visible && app.Documents.Count == 0 && app.Windows.Count == 0,
                 "Could not verify a new, hidden, empty automation instance");
             string hostVersion = null;
+            int hostPid = 0;
             Action checkWindow = () =>
             {
                 int pid = OfflineDesktop.Owner(desktop, new IntPtr((int)app.ActiveWindow.Hwnd));
                 Check(fresh.Contains(pid) && !app.Visible && app.Documents.Count == docs.Count, "Unexpected host window or document");
+                Check(hostPid == 0 || hostPid == pid, "The automation process changed.");
+                hostPid = pid;
                 owned = true;
                 string version = OfflineDesktop.CheckHost(pid);
                 Check(hostVersion == null || hostVersion == version, "Unexpected host version change.");
@@ -179,7 +182,7 @@ public sealed partial class OfflineComSmoke
                 Check(String.Equals(doc.FullName, path, StringComparison.OrdinalIgnoreCase), "Unexpected fixture path");
                 doc.TrackRevisions = true;
             }
-            Console.WriteLine("[{0} {1}, COM {2}] New hidden instance on private desktop", kind, hostVersion, app.Version);
+            Console.WriteLine("[{0} {1}, COM {2}] New hidden instance on private desktop, pid={3}", kind, hostVersion, app.Version, hostPid);
             RunWithMessages(() =>
             {
                 var runner = new OfflineComSmoke((object)app);
