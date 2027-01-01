@@ -1335,70 +1335,92 @@ namespace DocTranslatorAddIn
             return b.Value.CompareTo(a.Value);
         }
 
-        private static void SafeDeleteBookmark(object docObj, string name)
+        private HashSet<string> TrackedNames(object doc, bool requirePairs)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string prefix in new[] { OrigPrefix, TrPrefix })
+                foreach (var entry in GetTrackedBookmarkEntries(doc, prefix)) names.Add(entry.Key);
+            if (requirePairs)
+            {
+                foreach (string name in names)
+                {
+                    bool orig = name.StartsWith(OrigPrefix, StringComparison.Ordinal);
+                    string pair = (orig ? TrPrefix : OrigPrefix) + name.Substring((orig ? OrigPrefix : TrPrefix).Length);
+                    if (!names.Contains(pair)) throw BookmarkError();
+                }
+            }
+            return names;
+        }
+
+        private static InvalidOperationException BookmarkError()
+        {
+            return new InvalidOperationException("原文和译文书签不完整，未导出副本。 / Incomplete translation bookmarks. Copy not saved.");
+        }
+
+        private static void SetVisibility(object docObj, IEnumerable<string> names, string mode, Action check)
         {
             dynamic doc = docObj;
-            try
+            foreach (string name in names)
             {
-                if (Convert.ToBoolean(doc.Bookmarks.Exists(name)))
-                    doc.Bookmarks.Item(name).Delete();
+                bool hide = name.StartsWith(OrigPrefix, StringComparison.Ordinal) ? mode == "target" : mode == "source";
+                dynamic font = doc.Bookmarks.Item(name).Range.Font;
+                try { check(); font.Hidden = hide ? 1 : 0; }
+                finally { ReleaseCom((object)font); }
             }
-            catch { }
+            check();
         }
 
         private object SetViewMode(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
-            EnsureWritableDocument(doc);
+            var target = new DocumentIdentity((object)doc);
+            Action check = () => CheckActionTarget(target, (object)doc);
+            check();
             string mode = GetStr(p, "mode", "bilingual");
-            bool hideOrig = mode == "target";
-            bool hideTr = mode == "source";
-
-            bool prevUpdate = true;
-            bool prevTrack = false;
-            bool undoStarted = false;
             int prevScroll = -1;
-            try { prevScroll = Convert.ToInt32(_app.ActiveWindow.ActivePane.VerticalPercentScrolled); } catch { }
-            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
-            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-            bool prevShow = false;
-            try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
-            try { if (_undoRecord == null) { _app.UndoRecord.StartCustomRecord("文档翻译视图切换"); undoStarted = true; } } catch { }
+            bool prevUpdate = false, prevTrack = false, prevShow = false;
+            object undo = null;
+            dynamic pane = null, view = null;
             try
             {
-                foreach (var entry in GetTrackedBookmarkEntries((object)doc, OrigPrefix))
+                // Retain the actual window objects. Re-reading ActiveWindow
+                // when restoring the scroll position could move another file.
+                try { pane = _app.ActiveWindow.ActivePane; prevScroll = Convert.ToInt32(pane.VerticalPercentScrolled); } catch { }
+                try { view = _app.ActiveWindow.View; } catch { }
+                try { prevShow = Convert.ToBoolean(doc.Bookmarks.ShowHidden); doc.Bookmarks.ShowHidden = true; } catch { }
+                var names = TrackedNames((object)doc, false);
+                check();
+                try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); if (prevUpdate) _app.ScreenUpdating = false; } catch { }
+                check();
+                undo = StartActionUndo("文档翻译视图切换");
+                check();
+                try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
+                check();
+                SetVisibility((object)doc, names, mode, check);
+                if (view != null)
                 {
-                    try
+                    // ShowAll (¶) also reveals hidden text in Word.
+                    if (mode != "bilingual")
                     {
-                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
-                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = hideOrig ? 1 : 0;
+                        try { view.ShowAll = false; } catch { }
+                        check();
                     }
-                    catch { }
+                    try { view.ShowHiddenText = false; } catch { }
+                    check();
                 }
-                foreach (var entry in GetTrackedBookmarkEntries((object)doc, TrPrefix))
-                {
-                    try
-                    {
-                        if (Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
-                            doc.Bookmarks.Item(entry.Key).Range.Font.Hidden = hideTr ? 1 : 0;
-                    }
-                    catch { }
-                }
-                // Disable ShowAll (¶) as well as ShowHiddenText when hiding text, otherwise Word keeps hidden text visible!
-                try
-                {
-                    if (mode != "bilingual") _app.ActiveWindow.View.ShowAll = false;
-                    _app.ActiveWindow.View.ShowHiddenText = false;
-                }
-                catch { }
             }
             finally
             {
-                if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
-                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
                 if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
-                if (prevScroll >= 0) { try { _app.ActiveWindow.ActivePane.VerticalPercentScrolled = prevScroll; } catch { } }
-                try { _app.ScreenUpdating = prevUpdate; } catch { }
+                EndActionUndo(undo);
+                try { doc.Bookmarks.ShowHidden = prevShow; } catch { }
+                if (prevScroll >= 0 && IsActive(target))
+                {
+                    try { pane.VerticalPercentScrolled = prevScroll; } catch { }
+                }
+                if (prevUpdate) { try { _app.ScreenUpdating = true; } catch { } }
+                ReleaseCom((object)view);
+                ReleaseCom((object)pane);
             }
 
             return new Dictionary<string, object> { { "ok", true }, { "mode", mode } };
@@ -1424,69 +1446,106 @@ namespace DocTranslatorAddIn
             foreach (var entry in entries)
             {
                 var item = new DeletePlanEntry { Name = entry.Key };
+                if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
+                    throw new InvalidOperationException("书签已变化，请重新扫描 / Source changed. Rescan document.");
+                dynamic bm = doc.Bookmarks.Item(entry.Key);
+                dynamic rng = null;
                 try
                 {
-                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(entry.Key)))
-                    {
-                        if (targetPrefix == TrPrefix)
-                            throw new InvalidOperationException("译文书签已变化，请重新扫描 / Source changed. Rescan document.");
-                        continue;
-                    }
-                    dynamic bm = doc.Bookmarks.Item(entry.Key);
-                    dynamic rng = null;
+                    rng = bm.Range.Duplicate;
+                    string raw = Convert.ToString(rng.Text) ?? "";
+                    int s = Convert.ToInt32(rng.Start);
+                    int e = Convert.ToInt32(rng.End);
+                    item.Text = raw;
+                    item.Start = s;
+                    item.End = e;
+                    try { item.Story = Convert.ToInt32(rng.StoryType); } catch { }
+
+                    bool isPlacedBeforePair = false;
+                    string pairName = pairPrefix + entry.Key.Substring(targetPrefix.Length);
                     try
                     {
-                        rng = bm.Range.Duplicate;
-                        string raw = Convert.ToString(rng.Text) ?? "";
-                        int s = Convert.ToInt32(rng.Start);
-                        int e = Convert.ToInt32(rng.End);
-                        item.Text = raw;
-                        item.Start = s;
-                        item.End = e;
-                        try { item.Story = Convert.ToInt32(rng.StoryType); } catch { }
-
-                        bool isPlacedBeforePair = false;
-                        string pairName = pairPrefix + entry.Key.Substring(targetPrefix.Length);
-                        try
+                        if (Convert.ToBoolean(doc.Bookmarks.Exists(pairName)))
                         {
-                            if (Convert.ToBoolean(doc.Bookmarks.Exists(pairName)))
-                            {
-                                int pairS = Convert.ToInt32(doc.Bookmarks.Item(pairName).Range.Start);
-                                if (pairS >= e - 1) isPlacedBeforePair = true;
-                            }
-                        }
-                        catch { }
-
-                        if (!isPlacedBeforePair)
-                        {
-                            bool endsWithCr = raw.EndsWith("\r") && !raw.EndsWith("\x07");
-                            int storyEnd = int.MaxValue;
-                            try { storyEnd = Convert.ToInt32(rng.StoryLength); }
-                            catch { try { storyEnd = Convert.ToInt32(doc.Content.End); } catch { } }
-                            bool isAtStoryEnd = (e >= storyEnd);
-                            if ((!endsWithCr || isAtStoryEnd) && s > 0)
-                            {
-                                dynamic prevCh = rng.Duplicate;
-                                try
-                                {
-                                    prevCh.SetRange(s - 1, s);
-                                    item.DeletePrecedingCr = Convert.ToString(prevCh.Text) == "\r";
-                                }
-                                catch { } // Some WPS stories cannot probe the preceding character.
-                                finally { ReleaseCom((object)prevCh); }
-                            }
+                            int pairS = Convert.ToInt32(doc.Bookmarks.Item(pairName).Range.Start);
+                            if (pairS >= e - 1) isPlacedBeforePair = true;
                         }
                     }
-                    finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                    catch { }
+
+                    if (!isPlacedBeforePair)
+                    {
+                        bool endsWithCr = raw.EndsWith("\r") && !raw.EndsWith("\x07");
+                        int storyEnd = int.MaxValue;
+                        try { storyEnd = Convert.ToInt32(rng.StoryLength); }
+                        catch { try { storyEnd = Convert.ToInt32(doc.Content.End); } catch { } }
+                        bool isAtStoryEnd = (e >= storyEnd);
+                        if ((!endsWithCr || isAtStoryEnd) && s > 0)
+                        {
+                            dynamic prevCh = rng.Duplicate;
+                            try
+                            {
+                                prevCh.SetRange(s - 1, s);
+                                item.DeletePrecedingCr = Convert.ToString(prevCh.Text) == "\r";
+                            }
+                            catch { } // Some WPS stories cannot probe the preceding character.
+                            finally { ReleaseCom((object)prevCh); }
+                        }
+                    }
                 }
-                catch
-                {
-                    // Never run an incomplete delete plan on the original.
-                    if (targetPrefix == TrPrefix) throw;
-                }
+                finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
                 plan.Add(item);
             }
             return plan;
+        }
+
+        private static int StoryLength(dynamic range)
+        {
+            try { return Convert.ToInt32(range.StoryLength); }
+            catch { return 0; }
+        }
+
+        private static int ExecuteDeletePlan(object docObj, List<DeletePlanEntry> plan, Action check, bool exporting = false)
+        {
+            dynamic doc = docObj;
+            int removed = 0;
+            foreach (var item in plan)
+            {
+                if (!Convert.ToBoolean(doc.Bookmarks.Exists(item.Name)))
+                    throw new InvalidOperationException("书签已变化，请重新扫描 / Source changed. Rescan document.");
+                dynamic bm = doc.Bookmarks.Item(item.Name);
+                dynamic rng = null;
+                try
+                {
+                    rng = bm.Range.Duplicate;
+                    CheckRange((object)rng, item.Start, item.End, item.Text, item.Story);
+                    string expected = item.Text;
+                    if (item.DeletePrecedingCr)
+                    {
+                        bool trim = item.Text.EndsWith("\r", StringComparison.Ordinal);
+                        int end = trim ? item.End - 1 : item.End;
+                        expected = "\r" + (trim ? item.Text.Substring(0, item.Text.Length - 1) : item.Text);
+                        rng.SetRange(item.Start - 1, end);
+                        CheckRange((object)rng, item.Start - 1, end, expected, item.Story);
+                    }
+                    if (exporting && expected.Length == 0) throw BookmarkError();
+                    int before = exporting ? StoryLength((object)rng) : 0;
+                    check();
+                    rng.Text = "";
+                    if (exporting)
+                    {
+                        // A protected range may ignore the assignment without
+                        // throwing. Never save a copy that still has its source.
+                        int after = StoryLength((object)rng);
+                        if (before > 0 && after > 0 ? after >= before : Convert.ToString(rng.Text) == expected)
+                            throw new InvalidOperationException("副本仍含原文，未保存。 / Original text was not removed. Copy not saved.");
+                    }
+                    removed++;
+                }
+                finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
+                RemoveBookmark((object)doc, item.Name, check);
+            }
+            return removed;
         }
 
         // Keep the record returned by the application. Looking it up again in
@@ -1557,31 +1616,7 @@ namespace DocTranslatorAddIn
                 try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
                 check();
 
-                foreach (var item in plan)
-                {
-                    if (!Convert.ToBoolean(doc.Bookmarks.Exists(item.Name)))
-                        throw new InvalidOperationException("译文书签已变化，请重新扫描 / Source changed. Rescan document.");
-                    dynamic bm = doc.Bookmarks.Item(item.Name);
-                    dynamic rng = null;
-                    try
-                    {
-                        rng = bm.Range.Duplicate;
-                        CheckRange((object)rng, item.Start, item.End, item.Text, item.Story);
-                        if (item.DeletePrecedingCr)
-                        {
-                            bool trim = item.Text.EndsWith("\r", StringComparison.Ordinal);
-                            int end = trim ? item.End - 1 : item.End;
-                            string expected = "\r" + (trim ? item.Text.Substring(0, item.Text.Length - 1) : item.Text);
-                            rng.SetRange(item.Start - 1, end);
-                            CheckRange((object)rng, item.Start - 1, end, expected, item.Story);
-                        }
-                        check();
-                        rng.Text = "";
-                        removed++;
-                    }
-                    finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
-                    RemoveBookmark((object)doc, item.Name, check);
-                }
+                removed = ExecuteDeletePlan((object)doc, plan, check);
 
                 // Rejected deletions must leave the original view intact.
                 foreach (var entry in originals)
@@ -1608,143 +1643,186 @@ namespace DocTranslatorAddIn
             return new Dictionary<string, object> { { "ok", true }, { "removed", removed } };
         }
 
-        private object ExportCopy(Dictionary<string, object> p)
+        private static string ChooseExportPath(string fileName)
+        {
+            using (var dlg = new SaveFileDialog())
+            {
+                dlg.FileName = fileName;
+                dlg.Filter = "Word Document (*.docx)|*.docx";
+                return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : null;
+            }
+        }
+
+        private object OpenExportFile(string path)
+        {
+            object miss = Type.Missing;
+            return _app.Documents.Open(path, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
+        }
+
+        private static bool MissingSaveAs2(Exception error)
+        {
+            if (error is MissingMemberException || error is NotImplementedException ||
+                error is Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) return true;
+            var com = error as COMException;
+            // DISP_E_MEMBERNOTFOUND, DISP_E_UNKNOWNNAME, E_NOTIMPL.
+            return com != null && (com.ErrorCode == unchecked((int)0x80020003) ||
+                com.ErrorCode == unchecked((int)0x80020006) || com.ErrorCode == unchecked((int)0x80004001));
+        }
+
+        internal Dictionary<string, object> ExportCopy(Dictionary<string, object> p, Func<string, string> choosePath = null)
         {
             dynamic doc = GetActiveDocument();
-            string mode = GetStr(p, "mode", "target");
-            string explicitPath = GetStr(p, "targetPath", "");
-            string targetPath = explicitPath;
-
+            var source = new DocumentIdentity((object)doc);
+            Action checkSource = () => RequireDocument(source, (object)GetActiveDocument());
+            bool targetOnly = GetStr(p, "mode", "target") == "target";
+            string targetPath = GetStr(p, "targetPath", "");
             if (string.IsNullOrEmpty(targetPath))
             {
                 string baseName = "translated";
                 try { baseName = Path.GetFileNameWithoutExtension(Convert.ToString(doc.Name)); } catch { }
-                using (var dlg = new SaveFileDialog())
-                {
-                    dlg.FileName = baseName + (mode == "target" ? "_译文.docx" : "_双语对照.docx");
-                    dlg.Filter = "Word Document (*.docx)|*.docx";
-                    if (dlg.ShowDialog() != DialogResult.OK)
-                        return new Dictionary<string, object> { { "ok", false } };
-                    targetPath = dlg.FileName;
-                }
+                if (choosePath == null) choosePath = ChooseExportPath;
+                targetPath = choosePath(baseName + (targetOnly ? "_译文.docx" : "_双语对照.docx"));
+                if (string.IsNullOrEmpty(targetPath)) return new Dictionary<string, object> { { "ok", false } };
             }
 
-            string tempSrc = Path.Combine(Path.GetTempPath(), "dt_export_" + Guid.NewGuid().ToString("N") + ".docx");
-            string tempXml = Path.Combine(Path.GetTempPath(), "dt_export_" + Guid.NewGuid().ToString("N") + ".xml");
+            // A save dialog can pump window messages. Export is read-only on
+            // the source, including when the user opened it as read-only.
+            checkSource();
+            string currentFull = Convert.ToString(doc.FullName) ?? "";
+            bool local = Path.IsPathRooted(currentFull);
+            if (local && string.Equals(Path.GetFullPath(currentFull), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("不能覆盖原文档，请选择其他路径。 / Choose a different path from the original.");
+            var names = TrackedNames((object)doc, targetOnly);
+            checkSource();
+
+            string tempPath = null;
             dynamic copyDoc = null;
-            bool prevUpdate = true;
-            try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
+            bool prevUpdate = false;
             try
             {
-                string currentFull = "";
-                bool isCleanSavedLocal = false;
-                try
+                try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); if (prevUpdate) _app.ScreenUpdating = false; } catch { }
+                checkSource();
+                bool saved = false;
+                try { saved = Convert.ToBoolean(doc.Saved); } catch { }
+                bool copyFile = local && saved && File.Exists(currentFull);
+                string xml = "";
+                if (!copyFile)
                 {
-                    currentFull = Convert.ToString(doc.FullName) ?? "";
-                    bool saved = Convert.ToBoolean(doc.Saved);
-                    isCleanSavedLocal = saved && !string.IsNullOrEmpty(currentFull)
-                        && !currentFull.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                        && !currentFull.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-                        && File.Exists(currentFull);
+                    try { xml = Convert.ToString(doc.WordOpenXML) ?? ""; } catch { }
                 }
-                catch { }
-
-                object miss = Type.Missing;
-                if (isCleanSavedLocal)
+                checkSource();
+                if (copyFile || xml.Length != 0)
                 {
-                    File.Copy(currentFull, tempSrc, true);
-                    // Open invisibly (12th param Visible=false) so user focus & scroll never flicker!
-                    copyDoc = _app.Documents.Open(tempSrc, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
-                }
-                else
-                {
-                    string flatXml = "";
-                    try { flatXml = Convert.ToString(doc.WordOpenXML) ?? ""; } catch { }
-                    if (!string.IsNullOrEmpty(flatXml))
+                    string path = Path.Combine(Path.GetTempPath(), "dt_export_" + Guid.NewGuid().ToString("N") +
+                        (copyFile ? ".docx" : ".xml"));
+                    if (copyFile)
                     {
-                        // Opening Flat-OPC XML invisibly preserves 100% of page setup, margins, headers/footers & bookmarks!
-                        File.WriteAllText(tempXml, flatXml, Encoding.UTF8);
-                        try
-                        {
-                            copyDoc = _app.Documents.Open(tempXml, false, false, false, miss, miss, false, miss, miss, miss, miss, false);
-                        }
-                        catch
-                        {
-                            copyDoc = _app.Documents.Add(miss, false, 0, false);
-                            copyDoc.Content.InsertXML(flatXml);
-                        }
+                        File.Copy(currentFull, path);
+                        tempPath = path;
                     }
                     else
                     {
-                        copyDoc = _app.Documents.Add(miss, false, 0, false);
-                        copyDoc.Content.FormattedText = doc.Content.FormattedText;
-                    }
-                }
-
-                // Disable TrackRevisions on the detached copy so deleting originals actually removes them!
-                try { copyDoc.TrackRevisions = false; } catch { }
-                bool prevShow = false;
-                try { prevShow = Convert.ToBoolean(copyDoc.Bookmarks.ShowHidden); copyDoc.Bookmarks.ShowHidden = true; } catch { }
-                try
-                {
-                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, OrigPrefix))
-                    {
-                        try { if (Convert.ToBoolean(copyDoc.Bookmarks.Exists(entry.Key))) copyDoc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0; } catch { }
-                    }
-                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, TrPrefix))
-                    {
-                        try { if (Convert.ToBoolean(copyDoc.Bookmarks.Exists(entry.Key))) copyDoc.Bookmarks.Item(entry.Key).Range.Font.Hidden = 0; } catch { }
-                    }
-
-                    if (mode == "target")
-                    {
-                        var origPlan = BuildSafeDeletePlan((object)copyDoc, OrigPrefix, TrPrefix);
-                        foreach (var item in origPlan)
+                        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
                         {
-                            try
-                            {
-                                if (!Convert.ToBoolean(copyDoc.Bookmarks.Exists(item.Name))) continue;
-                                dynamic bm = copyDoc.Bookmarks.Item(item.Name);
-                                dynamic rng = bm.Range.Duplicate;
-                                try
-                                {
-                                    if (item.DeletePrecedingCr)
-                                    {
-                                        string raw = Convert.ToString(rng.Text) ?? "";
-                                        int s = Convert.ToInt32(rng.Start);
-                                        int e = Convert.ToInt32(rng.End);
-                                        int trimEnd = raw.EndsWith("\r") ? (e - 1) : e;
-                                        if (s > 0 && trimEnd >= s) rng.SetRange(s - 1, trimEnd);
-                                    }
-                                    rng.Text = "";
-                                }
-                                finally { ReleaseCom((object)rng); ReleaseCom((object)bm); }
-                            }
-                            catch { }
-                            SafeDeleteBookmark((object)copyDoc, item.Name);
+                            tempPath = path;
+                            using (var writer = new StreamWriter(file, Encoding.UTF8)) writer.Write(xml);
                         }
                     }
-
-                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, OrigPrefix)) { SafeDeleteBookmark((object)copyDoc, entry.Key); }
-                    foreach (var entry in GetTrackedBookmarkEntries((object)copyDoc, TrPrefix)) { SafeDeleteBookmark((object)copyDoc, entry.Key); }
-
-                    try { copyDoc.SaveAs2(targetPath, 16); }
-                    catch { copyDoc.SaveAs(targetPath, 16); }
                 }
-                finally
+
+                int before = Convert.ToInt32(_app.Documents.Count);
+                dynamic candidate = null;
+                if (tempPath != null)
                 {
-                    try { copyDoc.Bookmarks.ShowHidden = prevShow; } catch { }
-                    try { copyDoc.Close(false); } catch { }
-                    ReleaseCom((object)copyDoc);
+                    checkSource();
+                    try { candidate = OpenExportFile(tempPath); }
+                    catch
+                    {
+                        // A failed XML open can fall back to InsertXML only
+                        // if it did not already create a document.
+                        if (copyFile || Convert.ToInt32(_app.Documents.Count) != before) throw;
+                        checkSource();
+                    }
+                }
+                bool populate = candidate == null;
+                if (populate)
+                {
+                    if (copyFile) throw new InvalidOperationException("无法打开副本。 / Could not open copy.");
+                    checkSource();
+                    candidate = _app.Documents.Add(Type.Missing, false, 0, false);
+                }
+                if (candidate == null || source.Matches((object)candidate) ||
+                    Convert.ToInt32(_app.Documents.Count) != before + 1)
+                    throw new InvalidOperationException("无法确认副本独立，已停止导出。 / Could not verify a separate copy.");
+
+                // Only this verified new document belongs to us. Even a
+                // failed InsertXML or FormattedText assignment must close it.
+                copyDoc = candidate;
+                var stage = new DocumentIdentity((object)copyDoc);
+                Action checkCopy = () =>
+                {
+                    RequireDocument(source, (object)doc);
+                    RequireDocument(stage, (object)copyDoc);
+                    object active = GetActiveDocument();
+                    if (!source.Matches(active)) RequireDocument(stage, active);
+                };
+                checkCopy();
+                if (populate)
+                {
+                    try { copyDoc.TrackRevisions = false; } catch { }
+                    if (xml.Length != 0)
+                    {
+                        checkCopy();
+                        copyDoc.Content.InsertXML(xml);
+                    }
+                    else
+                    {
+                        dynamic formatted = doc.Content.FormattedText;
+                        dynamic content = copyDoc.Content;
+                        checkCopy();
+                        content.FormattedText = formatted;
+                    }
+                }
+                checkCopy();
+                try { copyDoc.TrackRevisions = false; } catch { }
+                if (targetOnly && Convert.ToBoolean(copyDoc.TrackRevisions))
+                    throw new InvalidOperationException("无法关闭副本修订。 / Copy is tracking changes.");
+                try { copyDoc.Bookmarks.ShowHidden = true; } catch { }
+                // In particular, FormattedText may silently omit bookmarks.
+                if (!names.SetEquals(TrackedNames((object)copyDoc, targetOnly))) throw BookmarkError();
+                checkCopy();
+                SetVisibility((object)copyDoc, names, "bilingual", checkCopy);
+                if (targetOnly)
+                {
+                    var plan = BuildSafeDeletePlan((object)copyDoc, OrigPrefix, TrPrefix);
+                    if (plan.Count * 2 != names.Count) throw BookmarkError();
+                    ExecuteDeletePlan((object)copyDoc, plan, checkCopy, true);
+                }
+                foreach (string name in names) RemoveBookmark((object)copyDoc, name, checkCopy);
+                if (TrackedNames((object)copyDoc, false).Count != 0) throw BookmarkError();
+                checkCopy();
+                try { copyDoc.SaveAs2(targetPath, 16); }
+                catch (Exception ex)
+                {
+                    // Never retry a cancelled save or an I/O failure as SaveAs.
+                    if (!MissingSaveAs2(ex)) throw;
+                    checkCopy();
+                    copyDoc.SaveAs(targetPath, 16);
                 }
             }
             finally
             {
-                try { _app.ScreenUpdating = prevUpdate; } catch { }
-                try { if (File.Exists(tempSrc)) File.Delete(tempSrc); } catch { }
-                try { if (File.Exists(tempXml)) File.Delete(tempXml); } catch { }
+                try
+                {
+                    if (copyDoc != null) copyDoc.Close(false);
+                }
+                finally
+                {
+                    ReleaseCom((object)copyDoc);
+                    if (prevUpdate) { try { _app.ScreenUpdating = true; } catch { } }
+                    if (tempPath != null) { try { File.Delete(tempPath); } catch { } }
+                }
             }
-
             return new Dictionary<string, object> { { "ok", true }, { "path", targetPath } };
         }
 

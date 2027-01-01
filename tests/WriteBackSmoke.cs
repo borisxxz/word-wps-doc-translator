@@ -9,6 +9,7 @@ public sealed class WriteBackSmoke
     public WriteBackSmoke ActiveDocument, Documents, Selection, Paragraphs, Range, Duplicate;
     public int Type = 1, Count = 1, ProtectionType = -1, Start = 0, End = 8;
     public string Name = "Fixture";
+    public string FullName { get { return Name; } }
     private string _text = "Original";
     public int CellStep;
     private int _writes;
@@ -150,24 +151,30 @@ public sealed class WriteBackSmoke
 
     private static void CheckDocumentActions()
     {
-        foreach (string method in new[] { "doc.restoreOriginal", "doc.insertAtCursor", "doc.replaceSelection" })
+        foreach (string method in new[] { "doc.restoreOriginal", "doc.insertAtCursor", "doc.replaceSelection",
+            "doc.setViewMode", "doc.exportCopy" })
         {
             var host = new WriteBackSmoke { TrackRevisions = true };
             var other = new WriteBackSmoke { TrackRevisions = true };
             host.Documents = host.ActiveDocument = host.Selection = host.Range = host.Duplicate = host;
             other.Range = other.Duplicate = other;
-            host._onStart = () => { host.ActiveDocument = host.Selection = other; };
+            bool export = method == "doc.exportCopy";
+            Action activate = () => { host.ActiveDocument = host.Selection = other; };
+            if (export) host._onScan = activate;
+            else host._onStart = activate;
+            var args = new Payload { { "text", "Late" } };
+            if (export) args["targetPath"] = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid() + ".docx");
             using (var adapter = new WordTranslateAdapter(host))
             {
                 bool refused = false;
-                try { adapter.HandleSyncRpc(method, new Payload { { "text", "Late" } }); }
+                try { adapter.HandleSyncRpc(method, args); }
                 catch (InvalidOperationException ex) { refused = ex.Message.Contains("Active document changed"); }
                 if (!refused || host._writes != 0 || other._writes != 0 || host.Selected || other.Selected ||
                     !host.TrackRevisions || !other.TrackRevisions || !host.ScreenUpdating || host.ShowHidden ||
-                    host._started != 1 || host._ended != 1)
+                    host._started != (export ? 0 : 1) || host._ended != host._started)
                     throw new Exception("Unsafe document switch during " + method);
             }
         }
-        Console.WriteLine("[PASS] Production DLL refuses switched restore, insert and replace actions");
+        Console.WriteLine("[PASS] Production DLL refuses switched restore, insert, replace, view and export actions");
     }
 }

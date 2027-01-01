@@ -275,6 +275,7 @@ describe('Plugin 2: Doc Translator Core Engine & Providers', () => {
       Name: 'demo.docx',
       Path: 'C:\\tmp',
       FullName: 'C:\\tmp\\demo.docx',
+      Bookmarks: { Count: 0 },
       WordOpenXML: '<pkg:package/>',
       Close: () => { origClosed = true; }
     };
@@ -1140,6 +1141,30 @@ describe('Batch cancellation', () => {
     assert.deepEqual(actions, ['start', 'write A', 'end', 'start', 'end']);
     assert.ok(doc.TrackRevisions && app.ScreenUpdating);
   });
+
+  for (const button of ['btnViewBilingual', 'btnViewTarget', 'btnViewSource', 'btnExportTarget', 'btnExportBilingual']) {
+    it('binds ' + button + ' to the clicked WPS document before bridge dispatch', async () => {
+      for (const reopen of [false, true]) {
+        const p = panel();
+        await tick();
+        const a = fixture('A', []), b = fixture('B', []);
+        if (reopen) b.FullName = a.FullName;
+        const view = { ShowHiddenText: true, ShowAll: true };
+        let copies = 0;
+        const app = {
+          ActiveDocument: a, ActiveWindow: { View: view },
+          Documents: { Add() { copies++; throw new Error('Unexpected copy'); } }
+        };
+        p.connectWps(app);
+        p.get(button).onclick();
+        app.ActiveDocument = b;
+        await tick();
+        assert.equal(copies, 0);
+        assert.ok(view.ShowHiddenText && view.ShowAll);
+        assert.match(p.get('statusText').textContent, /Active document changed/);
+      }
+    });
+  }
 
   it('refuses to restore after the WPS document changes during bookmark inspection', async () => {
     const p = panel();

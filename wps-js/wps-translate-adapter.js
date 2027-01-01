@@ -66,24 +66,28 @@
     return identity;
   }
 
-  function ensureSameDoc(doc, expected) {
-    if (!expected) return;
+  function sameDocument(doc, expected) {
     var current = identifyDocument(doc);
     if (current.path === expected.path && current.id === expected.id) {
-      if (expected.doc === doc) return;
+      if (expected.doc === doc) return true;
       // A host may recycle the ID on a same-path reopen. The original
       // wrapper must still report the identity we captured at the start.
       if (expected.id && documentId(expected.doc) === expected.id &&
-          documentPath(expected.doc) === expected.path) return;
+          documentPath(expected.doc) === expected.path) return true;
       // A reopened file can reuse both the path and the numeric window handle.
       // Check the original document and window, not just the new wrappers.
       if (expected.handle && current.handle === expected.handle) {
         try {
           if (String(expected.doc.FullName) === expected.path &&
-              windowId(expected.win, expected.path) === expected.handle) return;
+              windowId(expected.win, expected.path) === expected.handle) return true;
         } catch (e) { }
       }
     }
+    return false;
+  }
+
+  function ensureSameDoc(doc, expected) {
+    if (!expected || sameDocument(doc, expected)) return;
     throw new Error('活动文档已切换或无法确认原窗口，请切回原文档或重新扫描。 / Active document changed or could not be verified. Switch back or rescan.');
   }
 
@@ -319,6 +323,19 @@
     return out;
   }
 
+  function setVisibility(doc, mode, check) {
+    function apply(prefix, hidden) {
+      getBookmarks(doc, prefix).forEach(function (b) {
+        var font = b.Range.Font;
+        check();
+        font.Hidden = hidden ? 1 : 0;
+      });
+    }
+    apply(ORIG_PREFIX, mode === 'target');
+    apply(TR_PREFIX, mode === 'source');
+    check();
+  }
+
   function captureFmt(rng) {
     var sample = rng;
     try { if (rng.Characters.Count > 0) sample = rng.Characters.Item(1); } catch (e) { }
@@ -415,52 +432,47 @@
     try {
       var list = getBookmarks(doc, targetPrefix);
       for (var i = 0; i < list.length; i++) {
+        var bm = list[i];
+        var name = String(bm.Name || '');
+        var rng = bm.Range.Duplicate;
+        var s = Number(rng.Start);
+        var e = Number(rng.End);
+        var rawT = String(rng.Text || '');
+        var suffixId = name.substring(targetPrefix.length);
+        var pairName = pairPrefix + suffixId;
+        var isPlacedAbove = false;
         try {
-          var bm = list[i];
-          var name = String(bm.Name || '');
-          var rng = bm.Range.Duplicate;
-          var s = Number(rng.Start);
-          var e = Number(rng.End);
-          var rawT = String(rng.Text || '');
-          var suffixId = name.substring(targetPrefix.length);
-          var pairName = pairPrefix + suffixId;
-          var isPlacedAbove = false;
-          try {
-            if (doc.Bookmarks.Exists(pairName)) {
-              var pairS = Number(doc.Bookmarks.Item(pairName).Range.Start);
-              if (pairS >= e - 1) isPlacedAbove = true;
-            }
-          } catch (ePair) { }
-          var mustDelPrevCr = false;
-          if (!isPlacedAbove) {
-            var lastCh = rawT.length ? rawT.charCodeAt(rawT.length - 1) : 0;
-            var endsWithCr = lastCh === 13;
-            var storyEnd = 1e9;
-            try { storyEnd = Number(rng.StoryLength); } catch (eLen) { try { storyEnd = Number(doc.Content.End); } catch (eLen2) { } }
-            mustDelPrevCr = (!endsWithCr) || (e >= storyEnd);
+          if (doc.Bookmarks.Exists(pairName)) {
+            var pairS = Number(doc.Bookmarks.Item(pairName).Range.Start);
+            if (pairS >= e - 1) isPlacedAbove = true;
           }
-          var delStart = s;
-          var delEnd = e;
-          if (mustDelPrevCr && s > 0) {
-            var hasPrevCr = false;
-            try {
-              var pc = rng.Duplicate;
-              pc.SetRange(s - 1, s);
-              hasPrevCr = String(pc.Text) === '\r';
-            } catch (ePrev) { }
-            if (hasPrevCr) {
-              delStart = s - 1;
-              if (rawT.length && rawT.charCodeAt(rawT.length - 1) === 13) delEnd = e - 1;
-            }
-          }
-          plan.push({
-            name: name, start: s, end: e, delStart: delStart, delEnd: delEnd, storyType: Number(rng.StoryType) || 0,
-            text: (delStart < s ? '\r' : '') + (delEnd < e ? rawT.slice(0, -1) : rawT)
-          });
-        } catch (eItem) {
-          // A partial plan must not clear the original's tracking bookmarks.
-          if (targetPrefix === TR_PREFIX) throw eItem;
+        } catch (ePair) { }
+        var mustDelPrevCr = false;
+        if (!isPlacedAbove) {
+          var lastCh = rawT.length ? rawT.charCodeAt(rawT.length - 1) : 0;
+          var endsWithCr = lastCh === 13;
+          var storyEnd = 1e9;
+          try { storyEnd = Number(rng.StoryLength); } catch (eLen) { try { storyEnd = Number(doc.Content.End); } catch (eLen2) { } }
+          mustDelPrevCr = (!endsWithCr) || (e >= storyEnd);
         }
+        var delStart = s;
+        var delEnd = e;
+        if (mustDelPrevCr && s > 0) {
+          var hasPrevCr = false;
+          try {
+            var pc = rng.Duplicate;
+            pc.SetRange(s - 1, s);
+            hasPrevCr = String(pc.Text) === '\r';
+          } catch (ePrev) { }
+          if (hasPrevCr) {
+            delStart = s - 1;
+            if (rawT.length && rawT.charCodeAt(rawT.length - 1) === 13) delEnd = e - 1;
+          }
+        }
+        plan.push({
+          name: name, start: s, end: e, delStart: delStart, delEnd: delEnd, storyType: Number(rng.StoryType) || 0,
+          text: (delStart < s ? '\r' : '') + (delEnd < e ? rawT.slice(0, -1) : rawT)
+        });
       }
     } finally {
       try { doc.Bookmarks.ShowHidden = prevShow; } catch (e) { }
@@ -469,45 +481,162 @@
     return plan;
   }
 
-  function executeDeletePlan(doc, plan, verify) {
+  function storyLength(range) {
+    try { return Number(range.StoryLength) || 0; } catch (e) { return 0; }
+  }
+
+  function executeDeletePlan(doc, plan, verify, exporting) {
     var removed = 0;
     for (var i = 0; i < plan.length; i++) {
       var item = plan[i];
-      try {
-        if (!doc.Bookmarks.Exists(item.name)) {
-          if (verify) throw sourceChanged();
-          continue;
-        }
-        var bm = doc.Bookmarks.Item(item.name);
-        var rng = bm.Range.Duplicate;
-        // Restore probes paragraph marks before opening the undo group.
-        // Do not apply those absolute offsets to a moved or edited bookmark.
-        if (verify && (Number(rng.Start) !== item.start || Number(rng.End) !== item.end ||
-            (Number(rng.StoryType) || 0) !== item.storyType)) {
+      if (!doc.Bookmarks.Exists(item.name)) throw sourceChanged();
+      var bm = doc.Bookmarks.Item(item.name);
+      var rng = bm.Range.Duplicate;
+      // Never apply precomputed offsets to a moved or edited bookmark.
+      if (Number(rng.Start) !== item.start || Number(rng.End) !== item.end ||
+          (Number(rng.StoryType) || 0) !== item.storyType) {
+        throw sourceChanged();
+      }
+      if (item.delEnd > item.delStart) {
+        rng.SetRange(item.delStart, item.delEnd);
+        if (String(rng.Text || '') !== item.text ||
+            Number(rng.Start) !== item.delStart || Number(rng.End) !== item.delEnd) {
           throw sourceChanged();
         }
-        if (item.delEnd > item.delStart) {
-          rng.SetRange(item.delStart, item.delEnd);
-          if (verify) {
-            if (String(rng.Text || '') !== item.text ||
-                Number(rng.Start) !== item.delStart || Number(rng.End) !== item.delEnd) {
-              throw sourceChanged();
-            }
-            verify();
+        var before = exporting && storyLength(rng);
+        verify();
+        rng.Text = '';
+        if (exporting) {
+          // Some hosts silently ignore a write on a protected range.
+          var after = storyLength(rng);
+          if (before && after ? after >= before : String(rng.Text || '') === item.text) {
+            throw new Error('副本仍含原文，未保存。 / Original text was not removed. Copy not saved.');
           }
-          rng.Text = '';
-          removed++;
         }
-        if (doc.Bookmarks.Exists(item.name)) {
-          bm = doc.Bookmarks.Item(item.name);
-          if (verify) verify();
-          bm.Delete();
-        }
-      } catch (e) {
-        if (verify) throw e;
+        removed++;
+      } else if (exporting) {
+        throw bookmarkError();
+      }
+      if (doc.Bookmarks.Exists(item.name)) {
+        bm = doc.Bookmarks.Item(item.name);
+        verify();
+        bm.Delete();
       }
     }
     return removed;
+  }
+
+  function bookmarkError() {
+    return new Error('原文和译文书签不完整，未导出副本。 / Incomplete translation bookmarks. Copy not saved.');
+  }
+
+  function exportBookmarks(doc, targetOnly) {
+    var names = Object.create(null);
+    getBookmarks(doc, '_DT_').forEach(function (bm) {
+      var name = String(bm.Name);
+      if (name.indexOf(ORIG_PREFIX) === 0 || name.indexOf(TR_PREFIX) === 0) names[name] = true;
+    });
+    var list = Object.keys(names).sort();
+    if (targetOnly) {
+      list.forEach(function (name) {
+        var orig = name.indexOf(ORIG_PREFIX) === 0;
+        var pair = (orig ? TR_PREFIX : ORIG_PREFIX) + name.slice((orig ? ORIG_PREFIX : TR_PREFIX).length);
+        if (!names[pair]) throw bookmarkError();
+      });
+    }
+    return list;
+  }
+
+  function exportCopy(app, doc, mode, batch) {
+    var source = identifyDocument(doc);
+    var full = String(doc.FullName || '');
+    if (!full || !/[\\/]/.test(full)) {
+      throw new Error('请先保存当前文档后再导出副本 / Please save the document first.');
+    }
+    var targetOnly = mode === 'target';
+    var targetPath = full.replace(/\.docx?$/i, '') + (targetOnly ? '_译文.docx' : '_双语对照.docx');
+    var names = exportBookmarks(doc, targetOnly);
+    getBatchDoc(batch, source);
+    var xml = '';
+    try { xml = String(doc.WordOpenXML || ''); } catch (e) { }
+    var docs = app.Documents;
+    function count() {
+      try { return Number(docs.Count); } catch (e) { return NaN; }
+    }
+    var before = count();
+    var copy;
+    getBatchDoc(batch, source);
+    try { copy = docs.Add('', false, 0, false); }
+    catch (err) {
+      // Older builds only accept Add() without arguments. Do not retry a
+      // partially successful call or start a new export from another window.
+      if (isFinite(before) && count() !== before) throw err;
+      getBatchDoc(batch, source);
+      copy = docs.Add();
+    }
+
+    var stage = copy && identifyDocument(copy);
+    if (!copy || copy === doc || stage.path === source.path || (stage.id && stage.id === source.id) ||
+        (isFinite(before) ? count() !== before + 1 : /^(?:[a-z]:[\\/]|\/|\\\\)/i.test(stage.path))) {
+      throw new Error('无法确认副本独立，已停止导出。 / Could not verify a separate copy.');
+    }
+    function checkCopy() {
+      checkBatch(batch);
+      ensureSameDoc(doc, source);
+      ensureSameDoc(copy, stage);
+      // Some WPS builds activate even a hidden copy. Only these two
+      // documents may participate and all mutations use the captured copy.
+      var active = getActiveDoc().doc;
+      if (!sameDocument(active, source)) ensureSameDoc(active, stage);
+    }
+    try {
+      checkCopy();
+      try { copy.TrackRevisions = false; } catch (e) { }
+      var inserted = false;
+      if (xml) {
+        checkCopy();
+        try { copy.Content.InsertXML(xml); inserted = true; } catch (e) { }
+      }
+      if (!inserted) {
+        checkCopy();
+        var formatted = doc.Content.FormattedText;
+        var content = copy.Content;
+        checkCopy();
+        content.FormattedText = formatted;
+      }
+      checkCopy();
+      try { copy.TrackRevisions = false; } catch (e) { }
+      if (targetOnly && copy.TrackRevisions) throw new Error('无法关闭副本修订。 / Copy is tracking changes.');
+      try { copy.Bookmarks.ShowHidden = true; } catch (e) { }
+      // FormattedText can omit hidden bookmarks. Without them an apparent
+      // target-only export could still contain the entire source text.
+      var copied = exportBookmarks(copy, targetOnly);
+      if (names.length !== copied.length || names.some(function (n, i) { return n !== copied[i]; })) {
+        throw bookmarkError();
+      }
+      checkCopy();
+      setVisibility(copy, 'bilingual', checkCopy);
+      if (targetOnly) {
+        var plan = buildSafeDeletePlan(copy, ORIG_PREFIX, TR_PREFIX);
+        if (plan.length * 2 !== names.length) throw bookmarkError();
+        executeDeletePlan(copy, plan, checkCopy, true);
+      }
+      names.forEach(function (name) {
+        if (!copy.Bookmarks.Exists(name)) return;
+        var bm = copy.Bookmarks.Item(name);
+        checkCopy();
+        bm.Delete();
+      });
+      if (exportBookmarks(copy, false).length) throw bookmarkError();
+      // A cancelled or failed save must not trigger a second save attempt.
+      var useSaveAs2 = typeof copy.SaveAs2 === 'function';
+      checkCopy();
+      if (useSaveAs2) copy.SaveAs2(targetPath, 16);
+      else copy.SaveAs(targetPath, 16);
+    } finally {
+      copy.Close(false);
+    }
+    return { ok: true, path: targetPath };
   }
 
   function scanShapeRecursive(shp, prefix, pushUnit) {
@@ -826,18 +955,27 @@
     }
 
     if (method === 'doc.setViewMode') {
-      ensureWritableDoc(app, doc);
+      var viewTarget = identifyDocument(doc);
+      function checkView() {
+        ensureWritableDoc(app, doc);
+        getBatchDoc(batch, viewTarget);
+      }
+      checkView();
       return withDocBatch(app, doc, '切换双语视图', function () {
         var mode = params.mode || 'bilingual';
-        var hideOrig = mode === 'target';
-        var hideTr = mode === 'source';
-        getBookmarks(doc, ORIG_PREFIX).forEach(function (b) { try { b.Range.Font.Hidden = hideOrig ? 1 : 0; } catch (e) { } });
-        getBookmarks(doc, TR_PREFIX).forEach(function (b) { try { b.Range.Font.Hidden = hideTr ? 1 : 0; } catch (e) { } });
-        try {
-          var v = app.ActiveWindow.View;
-          v.ShowHiddenText = false;
-          if (mode !== 'bilingual') v.ShowAll = false;
-        } catch (e) { }
+        checkView();
+        setVisibility(doc, mode, checkView);
+        var view;
+        try { view = app.ActiveWindow.View; } catch (e) { }
+        checkView();
+        if (view) {
+          try { view.ShowHiddenText = false; } catch (e) { }
+          checkView();
+          if (mode !== 'bilingual') {
+            try { view.ShowAll = false; } catch (e) { }
+            checkView();
+          }
+        }
         return { ok: true, mode: mode };
       });
     }
@@ -878,50 +1016,7 @@
       });
     }
 
-    if (method === 'doc.exportCopy') {
-      var full = String(doc.FullName || '');
-      if (!full) throw new Error('请先保存当前文档后再导出副本 / Please save the document first.');
-      var suffix = params.mode === 'target' ? '_译文.docx' : '_双语对照.docx';
-      var targetPath = full.replace(/\.docx?$/i, '') + suffix;
-      var copy = null;
-      try {
-        copy = app.Documents.Add('', false, 0, false);
-      } catch (eVis) {
-        copy = app.Documents.Add();
-      }
-      try {
-        try { copy.TrackRevisions = false; } catch (e) { }
-        try {
-          var flatXml = String(doc.WordOpenXML || '');
-          if (flatXml) copy.Content.InsertXML(flatXml);
-          else copy.Content.FormattedText = doc.Content.FormattedText;
-        } catch (eCopy) {
-          copy.Content.FormattedText = doc.Content.FormattedText;
-        }
-        try { copy.TrackRevisions = false; } catch (e) { }
-        try { copy.Bookmarks.ShowHidden = true; } catch (e) { }
-        getBookmarks(copy, ORIG_PREFIX).forEach(function (b) { try { b.Range.Font.Hidden = 0; } catch (e) { } });
-        getBookmarks(copy, TR_PREFIX).forEach(function (b) { try { b.Range.Font.Hidden = 0; } catch (e) { } });
-        if (params.mode === 'target') {
-          var delOrigPlan = buildSafeDeletePlan(copy, ORIG_PREFIX, TR_PREFIX);
-          executeDeletePlan(copy, delOrigPlan);
-        }
-        getBookmarks(copy, ORIG_PREFIX).map(function (b) { return String(b.Name); }).forEach(function (n) {
-          try { if (copy.Bookmarks.Exists(n)) copy.Bookmarks.Item(n).Delete(); } catch (e) { }
-        });
-        getBookmarks(copy, TR_PREFIX).map(function (b) { return String(b.Name); }).forEach(function (n) {
-          try { if (copy.Bookmarks.Exists(n)) copy.Bookmarks.Item(n).Delete(); } catch (e) { }
-        });
-        try {
-          copy.SaveAs2(targetPath, 16);
-        } catch (eSave) {
-          copy.SaveAs(targetPath, 16);
-        }
-      } finally {
-        try { copy.Close(false); } catch (e) { }
-      }
-      return { ok: true, path: targetPath };
-    }
+    if (method === 'doc.exportCopy') return exportCopy(app, doc, params.mode, batch);
 
     if (method === 'doc.getSelectionText') {
       var selTxt = '';

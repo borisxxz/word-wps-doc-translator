@@ -163,6 +163,31 @@ async function checkConfirmationTarget(page) {
   }
 }
 
+async function checkDeferredActions(page) {
+  for (const button of ['btnViewBilingual', 'btnViewSource', 'btnViewTarget', 'btnExportTarget', 'btnExportBilingual']) {
+    const result = await page.evaluate(async id => {
+      const view = { ShowAll: true, ShowHiddenText: true };
+      let copies = 0;
+      const original = { DocID: 1, FullName: '/A/fixture.docx', Bookmarks: { Count: 0 } };
+      const app = window.Application = {
+        ActiveDocument: original, ActiveWindow: { View: view },
+        Documents: { Add() { copies++; throw Error('Unexpected copy'); } }
+      };
+      const status = document.getElementById('statusText');
+      status.textContent = '';
+      // The bridge invokes the adapter in a microtask. Activate the reopened
+      // file in the same event turn, before that deferred call.
+      document.getElementById(id).click();
+      app.ActiveDocument = { ...original, DocID: 2 };
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return { status: status.textContent, copies, view };
+    }, button);
+    assert.match(result.status, /Active document changed/, button);
+    assert.deepEqual(result.view, { ShowAll: true, ShowHiddenText: true }, button);
+    assert.equal(result.copies, 0, button);
+  }
+}
+
 async function check() {
   const browser = await chromium.launch({ channel: 'msedge', headless: true });
   try {
@@ -211,10 +236,11 @@ async function check() {
     await checkAbortFocus(page);
     await checkPendingSelection(page, entry);
     await checkConfirmationTarget(page);
+    await checkDeferredActions(page);
     await page.click('#btnGoConfig');
     assert.equal(await page.evaluate(() => document.activeElement.id), 'selEditProfile');
     assert.deepEqual(errors, []);
-    console.log('PASS: 40 pane/locale/width combinations, keyboard, restore cancellation, Esc focus, pending WPS requests, proxy, manual retry and document switch during confirmation offline');
+    console.log('PASS: 40 pane/locale/width combinations, keyboard, restore cancellation, Esc focus, pending WPS requests, proxy, manual retry, document switch during confirmation and five deferred view/export actions offline');
   } finally {
     await browser.close();
   }

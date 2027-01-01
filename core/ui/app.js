@@ -905,7 +905,9 @@
     function execView(mode, msgZh, msgEn) {
       var isZh = i18n.getLang() === 'zh-CN';
       if (state.running) { setStatus(isZh ? '请先中止翻译后再切换视图' : 'Stop translation before changing view', 'err'); return; }
-      bridge.call('doc.setViewMode', { mode: mode }).then(function () {
+      var context = {};
+      if (!pinDocument(context)) return;
+      bridge.call('doc.setViewMode', { mode: mode }, context).then(function () {
         highlightViewBtn(mode);
         setStatus(isZh ? msgZh : msgEn, 'ok');
       }).catch(function (e) { setStatus(e.message, 'err'); });
@@ -913,19 +915,20 @@
     $('btnViewBilingual').onclick = function () { execView('bilingual', '视图：双语上下对照', 'View: Bilingual'); };
     $('btnViewSource').onclick = function () { execView('source', '视图：仅显示原文', 'View: Source Only'); };
     $('btnViewTarget').onclick = function () { execView('target', '视图：仅显示译文', 'View: Target Only'); };
-    $('btnExportTarget').onclick = function () {
+    function execExport(mode, msgZh, msgEn) {
       if (state.running) return;
       var isZh = i18n.getLang() === 'zh-CN';
-      bridge.call('doc.exportCopy', { mode: 'target' }).then(function (r) {
-        if (r && r.path) setStatus((isZh ? '已导出纯译文: ' : 'Exported target copy: ') + r.path, 'ok');
+      var context = {};
+      if (!pinDocument(context)) return;
+      bridge.call('doc.exportCopy', { mode: mode }, context).then(function (r) {
+        if (r && r.path) setStatus((isZh ? msgZh : msgEn) + r.path, 'ok');
       }).catch(function (e) { setStatus(e.message, 'err'); });
+    }
+    $('btnExportTarget').onclick = function () {
+      execExport('target', '已导出纯译文: ', 'Exported target copy: ');
     };
     $('btnExportBilingual').onclick = function () {
-      if (state.running) return;
-      var isZh = i18n.getLang() === 'zh-CN';
-      bridge.call('doc.exportCopy', { mode: 'bilingual' }).then(function (r) {
-        if (r && r.path) setStatus((isZh ? '已导出双语副本: ' : 'Exported bilingual copy: ') + r.path, 'ok');
-      }).catch(function (e) { setStatus(e.message, 'err'); });
+      execExport('bilingual', '已导出双语副本: ', 'Exported bilingual copy: ');
     };
     $('btnRestore').onclick = function () {
       var isZh = i18n.getLang() === 'zh-CN';
